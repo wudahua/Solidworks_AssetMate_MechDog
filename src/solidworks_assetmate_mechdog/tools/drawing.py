@@ -7363,17 +7363,24 @@ def _section_sanity(source_view, section, orientation, depth,
     """
     src = precise_outline(source_view)
     sec = precise_outline(section)
-    if not src or not sec:
-        return {"checked": False,
-                "reason": "outline too small for a deflated comparison"}
-    src_w, src_h = src[2] - src[0], src[3] - src[1]
-    sec_w, sec_h = sec[2] - sec[0], sec[3] - sec[1]
+    # The counts are collected ALWAYS, and BEFORE the outline test. Measured 2026-11-29 on
+    # 小车底部滚轮: a forced-uncut section deflates to a zero-size box, so the old early
+    # return here produced a receipt with `verdict: None`, `edge_count: None`,
+    # `hatch_count: None` — the two independent signals that WOULD have said "this never cut"
+    # were already in hand and got thrown away with the box. An unreadable box is a reason
+    # not to compare sizes; it is not a reason to stop looking at the cut.
+    src_w = src_h = sec_w = sec_h = ratio = None
+    if src and sec:
+        src_w, src_h = src[2] - src[0], src[3] - src[1]
+        sec_w, sec_h = sec[2] - sec[0], sec[3] - sec[1]
     info = {
-        "checked": True,
+        "checked": bool(src and sec),
         "method": "kept_dimension",
         "orientation": str(orientation),
-        "source_size_mm": [round(src_w * 1000, 2), round(src_h * 1000, 2)],
-        "section_size_mm": [round(sec_w * 1000, 2), round(sec_h * 1000, 2)],
+        "source_size_mm": ([round(src_w * 1000, 2), round(src_h * 1000, 2)]
+                           if src else None),
+        "section_size_mm": ([round(sec_w * 1000, 2), round(sec_h * 1000, 2)]
+                            if sec else None),
         "tolerance": SECTION_KEEP_TOLERANCE,
         "hatch_count": hatch_count,
         "edge_count": edge_count,
@@ -7423,6 +7430,13 @@ def _section_sanity(source_view, section, orientation, depth,
     # but just above the tighter threshold, and it was still being rejected. A genuine
     # longitudinal section keeps one axis at ~1.0, so 0.85 on BOTH axes still separates the
     # cases (measured: longitudinal 1.000, wrong-cut 0.244, cross-sections 0.55-0.71).
+    if not (src and sec):
+        # No comparable boxes. The counts above still answered the only question this
+        # function exists for ("did it cut?"), so name that and stop — do not leave
+        # `verdict` unset, which is what the receipt used to do.
+        info["reason"] = "outline too small for a deflated comparison"
+        info["verdict"] = info.get("verdict") or "not_checked"
+        return info
     cross_section = (sec_w < src_w * 0.85 and sec_h < src_h * 0.85)
     if cross_section:
         info["checked"] = False
@@ -7469,8 +7483,11 @@ def _section_sanity(source_view, section, orientation, depth,
     # Measured 2026-11-07 on 小车底部滚轮: hatch_count 0, edge_count 4 (parent 4), and the
     # receipt still said verdict "ok" until this guard was added.
     if "verdict" not in info:
-        info["verdict"] = ("ok" if abs(ratio - 1.0) <= SECTION_KEEP_TOLERANCE
-                           else "suspicious")
+        if ratio is None:
+            info["verdict"] = "not_checked"
+        else:
+            info["verdict"] = ("ok" if abs(ratio - 1.0) <= SECTION_KEEP_TOLERANCE
+                               else "suspicious")
     return info
 
 
@@ -8087,6 +8104,7 @@ def add_section_view(drawing_path, view_name=None, orientation="horizontal",
             if not _drop or not _new_view_name:
                 return {"view_removed": False,
                         "view_kept": bool(_new_view_name),
+                        "section_line_remains": None,
                         "kept_because": ("keep_on_failure=%r" % (_keep,))}
             # 0.8.372 (report 2026-11-22 B6): count the parent sketch instead of asserting
             # that a line remains. Measured 2026-11-23 on door.SLDPRT: a section with no
@@ -8102,7 +8120,8 @@ def add_section_view(drawing_path, view_name=None, orientation="horizontal",
             except Exception as _exc:                               # noqa: BLE001
                 return {"view_removed": False, "view_kept": True,
                         "delete_error": str(_exc)[:80],
-                        "parent_segments_before": _seg_before}
+                        "parent_segments_before": _seg_before,
+                        "section_line_remains": None}
             _seg_after = _sketch_segment_count(doc, target)
             _remains = (None if _seg_before is None or _seg_after is None
                         else bool(_seg_after > _seg_before))
@@ -8124,7 +8143,11 @@ def add_section_view(drawing_path, view_name=None, orientation="horizontal",
             "drawing": doc.GetTitle, "section": section.Name, "source_view": target.Name,
             # 0.8.373: the residue is measured ONLY around the delete (see the cleanup branch);
             # reading the parent sketch before the cut perturbs it (measured above).
-            "section_line_remains": None,
+            # NOT here: `_maybe_drop_failed_view` returns `section_line_remains`, and both
+            # dicts are splatted into one `error(...)` call — two owners made the whole
+            # failure receipt raise `got multiple values for keyword argument`, which then
+            # reached the caller as `section_failed` with `sanity: null`. Measured
+            # 2026-11-29: that is why a forced-uncut section reported `verdict None`.
             "section_line_remains_reason": ("只在删除剖视图的清理路径上测量；"
                                             "在切之前读父视图草图会干扰剖视"),
             "label": str(label), "orientation": str(orientation), "flip": bool(flip),

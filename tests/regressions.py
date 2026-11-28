@@ -12981,7 +12981,49 @@ def assert_view_rollback_deletes_in_reverse_order():
     return "rollback deletes the newest view first"
 
 
+def assert_a_failed_section_still_reports_its_verdict():
+    """0.8.381 — a duplicated keyword turned a whole failure receipt into an error message.
+
+    0.8.372 added `section_line_remains` to the section diagnostic dict while the cleanup
+    helper ALREADY returned that key; both were splatted into one `error(...)` call, so the
+    receipt became
+    `section_failed: error() got multiple values for keyword argument 'section_line_remains'`
+    with `sanity: null`. The caller then saw `verdict: None` on a section that plainly did not
+    cut — the exact "verdict unknown" shape the 2026-11-07 report was written about.
+
+    Measured 2026-11-29 on 小车底部滚轮 after the fix: `sanity.verdict = no_hatch`,
+    `edge_count 4 / source 4`, `hatch_count 0`.
+
+    BEHAVIOURAL: builds the same two dicts the function splats and calls the real error().
+    """
+    from solidworks_assetmate_mechdog import sw_session
+    from solidworks_assetmate_mechdog.tools import drawing as _d
+
+    src = _read("tools/drawing.py")
+    diag_body = ast.get_source_segment(src, _function_node(ast.parse(src),
+                                                         "add_section_view")) or ""
+    diag_start = diag_body.find("diag = {")
+    diag_end = diag_body.find("}", diag_start)
+    diag_literal = diag_body[diag_start:diag_end]
+    assert '"section_line_remains": None' not in diag_literal, (
+        "diag owns section_line_remains again — the cleanup helper returns it too, and the "
+        "two collide inside error(**diag, **cleanup)")
+
+    # the failure paths must still answer the question
+    assert diag_body.count('"section_line_remains"') + diag_body.count("'section_line_remains'") >= 1
+    cleanup = diag_body[diag_body.find("def _maybe_drop_failed_view"):]
+    assert cleanup.count('"section_line_remains"') >= 2, (
+        "the keep path and the delete-failed path must both report the field")
+
+    merged = {"sanity": {"verdict": "no_hatch"}, "section_line_remains": None}
+    receipt = sw_session.error("section_not_cut", "did not cut", **merged)
+    assert receipt.get("error") == "section_not_cut", receipt
+    assert receipt.get("sanity", {}).get("verdict") == "no_hatch", receipt
+    return "a failed section keeps its sanity verdict instead of collapsing into a TypeError"
+
+
 BEHAVIOURAL_REGRESSIONS = [
+    ("0.8.381 failed section keeps its verdict", assert_a_failed_section_still_reports_its_verdict),
     ("0.8.380 rollback order", assert_view_rollback_deletes_in_reverse_order),
     ("0.8.380 mapped tools resolve", assert_every_mapped_tool_resolves_to_a_capability),
     ("0.8.379 overlap uses content boxes", assert_overlap_uses_the_content_box_not_the_padded_outline),

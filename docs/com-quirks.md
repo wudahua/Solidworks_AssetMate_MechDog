@@ -7788,3 +7788,54 @@ tool_coverage = {mapped: 54, total: 86, unmapped: [build_feature_ledger, deliver
 对方的 live 脚本用 **`ISldWorks.ReplaceReferencedDocument`** 把复制出来的装配体重新指向本地零件副本，
 这样测试不会碰到原始文件。我们的 smoke 只复制 `.SLDASM`，引用仍指向原零件 ——
 目前只读所以没事，但任何「写回装配」的用例都可能改到真件。记在案，未动 smoke 的复制逻辑。
+
+---
+
+## 2026-11-29（v0.8.381）最后一个红：一个重复的关键字把整份失败回执吞掉了
+
+### 现象
+
+`revolved part section verdict` 全量唯一失败，回执里 `sanity.verdict = None`，
+看起来像「剖视没剖开却不给结论」。
+
+### 真因
+
+v0.8.372 给剖视诊断字典加了 `section_line_remains`，而**清理函数本来就返回这个键**：
+
+```python
+return error("section_not_cut", msg,
+             **_maybe_drop_failed_view("section_not_cut"),   # 也含 section_line_remains
+             **diag)                                          # 也含 section_line_remains
+```
+
+Python 在展开时直接抛 `got multiple values for keyword argument`，
+被外层 `except` 兜成 `section_failed` + 那句异常文字，**整份回执（sanity / 坐标 / 计数）全丢**。
+
+也就是说：从 0.8.372 起，**每一个失败的剖视都只返回一句话**，而不是一份诊断。
+
+### 改法
+
+1. 删除 `diag` 里的 `section_line_remains`（键归清理函数所有）；
+2. 清理函数的「保留视图」与「删除失败」两条路径也补上该键（保证字段始终存在，值 `None` 表示未测量）；
+3. 保留 `section_line_remains_reason` 说明为什么在切之前不测它。
+
+### 还有一个顺带修掉的坑
+
+`_section_sanity` 在外框读不出来时**提前 return**，把已经拿到的 `hatch_count` / `edge_count`
+一起丢了。现在计数先入账：外框不可比只意味着「不能比尺寸」，不意味着「不能判断有没有剖开」。
+
+### 真机复测（小车底部滚轮）
+
+```text
+forced-uncut: error=section_not_cut, sanity.verdict=no_hatch, edges 4 vs 4, hatch 0
+default:      ok, edges 28, hatch 2
+```
+
+`revolved part section verdict` **PASS 49.3s**；`section + detail after produce_drawing`
+**PASS 96.6s**（同日早些时候同一台机 615.2s，说明机器状态在恢复）。
+
+### 教训
+
+**两个字典展开到同一个函数调用里，重复键不会报「你写错了」，而是把整个调用变成异常。**
+异常又被 `except` 兜成结构化错误，于是外表看起来「功能坏了」，实际是「回执坏了」。
+失败路径上的回执必须有一条断言盯着 —— 这次是被 smoke 盯住的，晚了一周但抓到了。
