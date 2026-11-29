@@ -7839,3 +7839,42 @@ default:      ok, edges 28, hatch 2
 **两个字典展开到同一个函数调用里，重复键不会报「你写错了」，而是把整个调用变成异常。**
 异常又被 `except` 兜成结构化错误，于是外表看起来「功能坏了」，实际是「回执坏了」。
 失败路径上的回执必须有一条断言盯着 —— 这次是被 smoke 盯住的，晚了一周但抓到了。
+
+---
+
+## 2026-11-29（v0.8.382）BOM 气泡终于进 CI：夹具选对了，重复检测才敢开
+
+### 为什么之前进不了 CI
+
+| 夹具 | 结果 |
+|---|---|
+| monitor 支架（20 件） | 全链路 4.5 分钟；`add_bom_table` 两次挂住会话（20 分钟无输出） |
+| GGD 柜体（3 行 BOM） | 建图 38 s、BOM 2 s，但 `probe_geometry` **首条边 285 s 未返回** |
+| **中间感应组（3 件 / 35 边）** | 建图 14–20 s、BOM 1–2 s、probe 23–28 s、气泡 2–5 s |
+
+夹具决定的不是「快一点」，而是「能不能跑」。筛选方法很便宜：建图后只数
+`GetVisibleEntityCount2(comp, 1)`，**不建持久引用**，5 个候选 3 分钟出结果。
+
+### 一开跑就暴露的真 bug：occurrence ≠ component
+
+`IView.GetVisibleComponents` 给的是**图纸实例**，`IEntity.GetComponent()` 给的是**装配组件** ——
+同一个零件的两个对象，`IsSame(...)` 返回 0。于是重复检测永远说「没有」：
+
+```text
+第一个气泡：is_bom=True，附件=中间感应器支架-1，IsSame(component, occurrence)=0
+再插一次：ok=true（第二个气泡叠在第一个上，回执两次都说成功）
+```
+
+改法：比对时同时接受实例与组件（`IsSame(c, occurrence) or IsSame(c, owner)`）。
+实测复跑：`duplicate -> balloon_exists`。
+
+### 现状
+
+`add_bom_balloon` 已从 `COVERAGE_EXEMPT` 移出，smoke 用例
+`BOM balloon takes its item from the row` **PASS 105.3s**（35 边、item='2'、row=2、重复被拒）。
+86 个工具现在**全部**有 smoke 覆盖。
+
+### 教训
+
+**为了让一个用例「能跑」，先花 3 分钟挑夹具，比反复调超时和预算划算。**
+前面两轮都在用 20 件的装配硬碰，时间全花在等它卡住上。

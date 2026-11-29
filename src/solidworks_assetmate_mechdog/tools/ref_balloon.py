@@ -85,8 +85,15 @@ def bom_row_for(native, drawing, sheet_name, view, owner):
     return row, item, feature_name, bom_sheet
 
 
-def existing_balloon(native, view, occurrence):
-    """Is there already a BOM balloon pointing at this occurrence in the view?"""
+def existing_balloon(native, view, occurrence, owner=None):
+    """Is there already a BOM balloon pointing at this occurrence in the view?
+
+    `IEntity.GetComponent()` on a drawing annotation returns the ASSEMBLY component, while
+    `GetVisibleComponents` yields drawing OCCURRENCES — two different objects for the same
+    part. Comparing only against the occurrence made this function answer "no" forever, so a
+    second balloon was happily stacked on the first (measured 2026-11-29 on 中间感应组:
+    `is_bom: True`, attachment `中间感应器支架-1`, `IsSame(...)==0`). Both are accepted now.
+    """
     raw = optional(lambda: value_of(view, "GetFirstAnnotation3"))
     while raw is not None:
         annotation = native.cast(raw, "IAnnotation")
@@ -99,7 +106,11 @@ def existing_balloon(native, view, occurrence):
                 if len(attached) == 1:
                     entity = native.cast(attached[0], "IEntity")
                     component = optional(lambda: value_of(entity, "GetComponent"))
-                    if component is not None and native.app.IsSame(component, occurrence) == 1:
+                    if component is None:
+                        continue
+                    if native.app.IsSame(component, occurrence) == 1:
+                        return True
+                    if owner is not None and native.app.IsSame(component, owner) == 1:
                         return True
         raw = optional(lambda: value_of(annotation, "GetNext3"))
     return False
@@ -124,7 +135,7 @@ def _add(drawing_path, view_name, reference, position_m, expected_item, sheet_na
     if expected_item is not None and str(expected_item).strip() != item:
         raise ComScopeError("bom_item_mismatch",
                             "Native BOM item is %r, expected %r" % (item, expected_item))
-    if existing_balloon(native, view, occurrence):
+    if existing_balloon(native, view, occurrence, owner):
         raise ComScopeError("balloon_exists",
                             "A native BOM balloon already points to this occurrence")
 

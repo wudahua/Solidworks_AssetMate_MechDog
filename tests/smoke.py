@@ -277,7 +277,7 @@ def main():
     from solidworks_assetmate_mechdog import __version__
     from solidworks_assetmate_mechdog import sw_session
     from solidworks_assetmate_mechdog.sw_session import get_sw
-    from solidworks_assetmate_mechdog.tools import (ref_dimension, ref_geometry,
+    from solidworks_assetmate_mechdog.tools import (ref_balloon, ref_dimension, ref_geometry,
                                                 ref_mates, ref_views,
                                                 assembly, bodies, bom, drawing, export,
                                                     layout, ledger, recolor, capabilities,
@@ -3351,17 +3351,12 @@ def main():
     r.check("native projections and custom view", _native_projections_and_custom_view)
 
     def _mates_are_readable():
-        """0.8.377 (ZJZL batch 4): the mating scheme is now readable.
+        """0.8.382 (ZJZL batch 4/5): the mating scheme is readable.
 
-        Kept deliberately narrow: `inspect_mates` only. The BOM-balloon sibling
-        (`add_bom_balloon`) needs an assembly drawing plus a BOM table, and on this fixture that
-        path has hung a smoke run twice (a BOM insert on a 20-part assembly); it is measured in
-        `docs/2026-11-28-zjzl-adoption-plan.md` instead and exempted from smoke coverage with
-        that reason. A case that blocks the suite is worse than a documented gap.
+        `args.assembly` (the monitor bracket rebuild) has a MateGroup but ZERO mates — it is a
+        rebuilt fixture. The GGD cabinet below carries nine, so it is the one that can prove a
+        mate is readable at all.
         """
-        # `args.assembly` (the monitor bracket rebuild) has a MateGroup but ZERO mates — it is
-        # a rebuilt fixture. The GGD cabinet below carries nine, so it is the one that can
-        # prove a mate is readable at all.
         asm_src = _require_fixture(
             os.path.join(ROOT, "测试用例", "工程图测试用例", "GGD配电柜", "KSHE-016.1.SLDPRT.SLDASM"),
             "KSHE-016.1.SLDPRT.SLDASM")
@@ -3374,7 +3369,57 @@ def main():
             len(mates.get("mates") or []), len(mates.get("mate_groups") or []),
             len(values), mates.get("status"))
 
+    def _bom_balloon_takes_its_item_from_the_row():
+        """0.8.382 (ZJZL batch 4/5): the balloon's number comes from the BOM ROW.
+
+        Fixture choice is the whole story here. The 20-part monitor bracket takes 4.5 minutes
+        and once wedged the session inside `add_bom_table`; the GGD cabinet hangs on the FIRST
+        `GetPersistReference3`. 中间感应组 is three components and 35 edges — drawing 20 s,
+        BOM 2 s, probe 28 s, balloon 5 s — which is why this path is finally in CI.
+        """
+        asm = _require_fixture(
+            os.path.join(ROOT, "测试用例", "工程图测试用例", "食品包装礼品包装设备",
+                         "中间感应组.SLDASM"),
+            "中间感应组.SLDASM")
+        drw = os.path.join(workdir, "smoke_balloon.SLDDRW")
+        built = drawing.create_drawing(asm, drw, views=["isometric"], paper="A3")
+        if not built.get("ok"):
+            raise FixtureMissing("an assembly whose drawing can be created")
+        view = (built.get("views") or [{}])[0].get("name")
+
+        # 1) no BOM yet -> refuse, never write '?' on the sheet
+        probe = ref_geometry.probe_geometry(drw, view, max_edges=80, budget_s=40)
+        assert probe.get("ok") is True, (probe.get("error"), probe.get("message"))
+        edges = [e for e in (probe.get("edges") or [])
+                 if e.get("reference") and e.get("component")]
+        if not edges:
+            raise FixtureMissing("an assembly view with visible component edges")
+        refused = ref_balloon.add_bom_balloon(drw, view, edges[0]["reference"],
+                                             [0.30, 0.20], save=False)
+        assert refused.get("ok") is False, "a balloon was placed without any BOM"
+        assert refused.get("error") == "bom_scope_unavailable", refused.get("error")
+
+        # 2) with a BOM the item number comes from the row, and a second one is refused
+        table = layout.add_bom_table(drw, save=True)
+        assert table.get("ok") is True, (table.get("error"), table.get("message"))
+        got = ref_balloon.add_bom_balloon(drw, view, edges[0]["reference"],
+                                          [0.30, 0.20], save=False)
+        assert got.get("ok") is True, (got.get("error"), got.get("message"))
+        assert got.get("readback_verified") is True and got.get("item_number"), got
+        assert got.get("item_number") != "?", "the balloon fell back to an unresolved item"
+        again = ref_balloon.add_bom_balloon(drw, view, edges[0]["reference"],
+                                            [0.30, 0.18], save=False)
+        assert again.get("error") == "balloon_exists", (
+            "a second balloon was stacked on the same occurrence: %r" % (again.get("error"),))
+        try:
+            drawing.close_document(drw)
+        except Exception:
+            pass
+        return "edges=%d item=%r row=%s, duplicate refused" % (
+            len(edges), got.get("item_number"), got.get("bom_row"))
+
     r.check("mates are readable", _mates_are_readable)
+    r.check("BOM balloon takes its item from the row", _bom_balloon_takes_its_item_from_the_row)
 
     def _section_and_detail():
         """0.8.117: section and detail views had never run AFTER produce_drawing.

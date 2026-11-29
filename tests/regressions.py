@@ -306,9 +306,6 @@ COVERAGE_EXEMPT = {
     "batch_export": "covered under the name 'batch_export step'",
     "recent_failures": "reads the failure log; exercised by tests/smoke.py startup",
     "health_check": "pure passthrough to sw_session.health(); covered by regressions",
-    "add_bom_balloon": ("needs an assembly drawing + BOM; the BOM insert on the 20-part fixture "
-                        "hung smoke twice (2026-11-28). Measured in the ZJZL adoption plan "
-                        "(item '10', bom_row 10) and scheduled for batch 5"),
 }
 
 
@@ -13022,7 +13019,83 @@ def assert_a_failed_section_still_reports_its_verdict():
     return "a failed section keeps its sanity verdict instead of collapsing into a TypeError"
 
 
+def assert_a_second_bom_balloon_is_refused_for_the_same_part():
+    """0.8.382 — occurrence != component, and the duplicate check compared the wrong one.
+
+    `IView.GetVisibleComponents` yields drawing OCCURRENCES; `IEntity.GetComponent()` on an
+    annotation returns the ASSEMBLY component. Same part, two objects, `IsSame(...) == 0`.
+    Measured 2026-11-29 on 中间感应组: the first balloon was there (`is_bom: True`, attached to
+    `中间感应器支架-1`), and the check still answered "no", so a second balloon was stacked on
+    the first. The receipt said `ok: true` both times — the sheet had two balloons.
+
+    BEHAVIOURAL: fake annotations, so the identity rule is exercised without SolidWorks.
+    """
+    from solidworks_assetmate_mechdog.tools import ref_balloon as _rb
+
+    class Note:
+        def IsBomBalloon(self):
+            return True
+
+    class Entity:
+        def __init__(self, component):
+            self._c = component
+
+        def GetComponent(self):
+            return self._c
+
+    class Ann:
+        def __init__(self, note, entities):
+            self._note, self._entities = note, entities
+
+        def GetType(self):
+            return 6
+
+        def GetSpecificAnnotation(self):
+            return self._note
+
+        def GetAttachedEntities3(self):
+            return tuple(self._entities)
+
+        def GetNext3(self):
+            return None
+
+    class Native:
+        def __init__(self):
+            self.app = self
+
+        def cast(self, obj, _interface):
+            return obj
+
+        @staticmethod
+        def IsSame(a, b):
+            return 1 if a is b else 0
+
+    class View:
+        def __init__(self, ann):
+            self._ann = ann
+
+        def GetFirstAnnotation3(self):
+            return self._ann
+
+    occurrence = object()          # what the view reports
+    owner = object()               # what the assembly reports (and what GetComponent returns)
+    annotation = Ann(Note(), [Entity(owner)])
+    view = View(annotation)
+
+    assert _rb.existing_balloon(Native(), view, occurrence) is False, (
+        "without the owner the check cannot match — that was the bug")
+    assert _rb.existing_balloon(Native(), view, occurrence, owner) is True, (
+        "an existing balloon attached to the same part is still not detected")
+
+    src = _read("tools/ref_balloon.py")
+    body = ast.get_source_segment(src, _function_node(ast.parse(src), "_add")) or ""
+    assert "existing_balloon(native, view, occurrence, owner)" in body, (
+        "the call site stopped passing the assembly component")
+    return "the duplicate check matches either the occurrence or its assembly component"
+
+
 BEHAVIOURAL_REGRESSIONS = [
+    ("0.8.382 duplicate balloon refused", assert_a_second_bom_balloon_is_refused_for_the_same_part),
     ("0.8.381 failed section keeps its verdict", assert_a_failed_section_still_reports_its_verdict),
     ("0.8.380 rollback order", assert_view_rollback_deletes_in_reverse_order),
     ("0.8.380 mapped tools resolve", assert_every_mapped_tool_resolves_to_a_capability),
