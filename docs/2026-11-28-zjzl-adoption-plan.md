@@ -394,3 +394,12 @@ GetCurveParams3  FAIL (-2147352573, '找不到成员。')
 typed 接口能绕过 late-binding 的「找不到成员」、`ModelToViewTransform` 能算模型↔图纸、
 参考尺寸可以带附件级校验。**把这三条吸收进公共层，比把 6 个工具搬过来更重要** ——
 否则下一个类似增量包还要重新发现一遍。
+
+
+---
+
+## 终局（2026-11-29）
+
+全量 smoke：**78 passed / 78 run**，RC=0，43m46s（`logs/smoke_final_1129.log`）。
+ZJZL 六项能力全部落地并有真机证据；最后一条红（剖视 `verdict: None`）根因是
+`section_line_remains` 被两个字典同时展开导致的重复关键字，已修（v0.8.381）。
