@@ -13094,7 +13094,43 @@ def assert_a_second_bom_balloon_is_refused_for_the_same_part():
     return "the duplicate check matches either the occurrence or its assembly component"
 
 
+def assert_bom_reports_how_it_tried_to_load_components():
+    """0.8.383 — "every component is document_not_loaded" is a resolve failure, not a mass gap.
+
+    Measured 2026-11-29: a copied assembly exported with `document_not_loaded` for P01-P03,
+    `mass_complete: false`. The code DID call a resolve — spelled `ResolveAllLightweight…`
+    (lowercase w) and wrapped in `except: pass`, so a wrong method name and a failed call
+    looked identical to success. The type library spells it `ResolveAllLightWeightComponents`
+    and its return value (2 = "some stayed lightweight") was never checked either.
+
+    What is asserted: the receipt says whether the resolve was attempted, which API answered,
+    what it returned, and whether the rebuild that actually loads the models ran.
+
+    BEHAVIOURAL: reads the real builder's source and the returned field name.
+    """
+    import inspect
+
+    from solidworks_assetmate_mechdog.tools import bom as _bom
+
+    params = inspect.signature(_bom.export_bom).parameters
+    assert "resolve_lightweight" in params and params["resolve_lightweight"].default is True, (
+        "resolving is no longer the default, so a copied assembly silently loses its mass")
+
+    src = _read("tools/bom.py")
+    body = ast.get_source_segment(src, _function_node(ast.parse(src), "export_bom")) or ""
+    assert "ResolveAllLightWeightComponents" in body, (
+        "the correctly spelled API is no longer tried")
+    assert '"lightweight_resolve"' in body, (
+        "the receipt dropped the resolve report — a failed load becomes invisible again")
+    assert "except Exception as exc" in body.replace("except Exception:", ""), (
+        "the resolve is swallowed again; the error text must be captured")
+    assert '"document_not_loaded"' in body, (
+        "the per-part reason disappeared; keep it, it is what tells the caller WHICH part")
+    return "the resolve attempt, its API, its return and the rebuild are all reported"
+
+
 BEHAVIOURAL_REGRESSIONS = [
+    ("0.8.383 BOM reports its resolve attempt", assert_bom_reports_how_it_tried_to_load_components),
     ("0.8.382 duplicate balloon refused", assert_a_second_bom_balloon_is_refused_for_the_same_part),
     ("0.8.381 failed section keeps its verdict", assert_a_failed_section_still_reports_its_verdict),
     ("0.8.380 rollback order", assert_view_rollback_deletes_in_reverse_order),

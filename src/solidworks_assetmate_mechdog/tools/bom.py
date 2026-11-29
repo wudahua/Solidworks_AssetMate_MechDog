@@ -100,18 +100,33 @@ def export_bom(
 
     try:
         doc = open_document(assembly_path, SW_DOC_ASSEMBLY)
+        resolve_receipt = None
         if resolve_lightweight:
-            try:
-                doc.ResolveAllLightweightComponents(True)
-            except Exception:
-                pass
-            # ResolveAllLightweightComponents can return 2 while components stay
-            # lightweight (GetModelDoc2 None, mass/material null). A forced rebuild
-            # is what actually loads them — measured 1/46 -> 46/46.
+            # Measured 2026-11-29: on a copied assembly every component came back
+            # `document_not_loaded`, i.e. this block had not actually loaded anything — and
+            # the two `except: pass` made that invisible. The API is spelled
+            # `ResolveAllLightWeightComponents` (capital W) in the type library; the old
+            # lowercase call is accepted late-bound but the return value (2 = "some stayed
+            # lightweight") was never checked.
+            resolve_receipt = {"attempted": True, "api": None, "return": None, "error": None}
+            for api in ("ResolveAllLightWeightComponents", "ResolveAllLightweightComponents"):
+                try:
+                    result = getattr(doc, api)(True)
+                    resolve_receipt.update({"api": api, "return": result})
+                    break
+                except Exception as exc:                       # noqa: BLE001
+                    resolve_receipt["error"] = "%s: %s" % (api, str(exc)[:60])
+            # A return of 2 means "some components stayed lightweight", and
+            # `GetModelDoc2` is still None for them. A forced rebuild is what actually loads
+            # them — measured 1/46 -> 46/46.
             try:
                 doc.ForceRebuild3(False)
-            except Exception:
-                pass
+                if resolve_receipt is not None:
+                    resolve_receipt["rebuild"] = True
+            except Exception as exc:                           # noqa: BLE001
+                if resolve_receipt is not None:
+                    resolve_receipt["rebuild"] = False
+                    resolve_receipt["rebuild_error"] = str(exc)[:60]
         components = get_components(doc, refresh=refresh)
         if not components:
             return error("empty_assembly", "No components found in %s" % doc.GetTitle)
@@ -197,6 +212,9 @@ def export_bom(
                 % (len(default_density_parts), ", ".join(default_density_parts))
                 if default_density_parts else "material density"
             ),
+            # Report the resolve attempt, not just its effect: `document_not_loaded` for
+            # every part is a different problem from "one part has no mass".
+            "lightweight_resolve": resolve_receipt,
             "warnings": missing,
         }
 
