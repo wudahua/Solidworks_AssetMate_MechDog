@@ -2141,6 +2141,57 @@ def main():
     r.check("a tolerance render never passes on a bare number",
             _a_tolerance_render_never_passes_on_a_bare_number)
 
+    def _tolerance_precision_failure_keeps_a_receipt():
+        """0.8.384 (report 2026-12-14 §1) — the exact path that crashed, forced.
+
+        `SetPrecision3` lives behind the generated typelib module. When that import throws,
+        the tool used to do `warnings.append(...)` 123 lines before `warnings = []` ->
+        `UnboundLocalError`, wrapped as `tolerance_failed` with the variable name in the
+        message. A code read cannot prove the branch is safe, so this case makes the import
+        fail on purpose and asserts the receipt survives.
+        """
+        from unittest.mock import patch
+
+        src = os.path.join(ROOT, "测试用例", "接槽.SLDPRT")
+        if not os.path.exists(src):
+            raise FixtureMissing("接槽.SLDPRT (has a driven dimension to tolerate)")
+        stem = "smoke_tolprec_%s" % uuid.uuid4().hex[:6]
+        part = os.path.join(workdir, stem + ".SLDPRT")
+        drw = os.path.join(workdir, stem + ".SLDDRW")
+        shutil.copy2(src, part)
+        require(drawing.create_drawing(part, drw, views=["front"], paper="A3"))
+        # the drawing has to CARRY a dimension before a tolerance can be applied to one
+        drawing.auto_dimension(drw, all_views=True)
+        dims = drawing.list_drawing_annotations(drw)
+        values = [a.get("value_mm") for a in (dims.get("annotations") or [])
+                  if a.get("kind") == "dimension" and a.get("value_mm") is not None]
+        if not values:
+            raise FixtureMissing("a drawing with at least one dimension")
+        # make the typelib import fail exactly where the report hit it
+        with patch("solidworks_assetmate_mechdog.tools.native_com.typed_module",
+                   side_effect=RuntimeError("forced: typelib unavailable")):
+            got = drawing.add_dimension_tolerance(drw, values[0], "bilateral",
+                                                  upper=0.1, lower=0.1, apply=True)
+        message = str(got.get("message") or "")
+        assert "warnings" not in message, (
+            "the UnboundLocalError is back: %r" % (message,))
+        assert got.get("error") != "tolerance_failed", (
+            "a precision failure still kills the whole call: %r" % (message,))
+        assert got.get("ok") is True, (
+            "the tolerance itself should still apply when only the precision step fails: %r"
+            % (got,))
+        assert "公差小数位数" in str(got.get("warning") or ""), (
+            "the precision failure is not named in the receipt: %r" % (got.get("warning"),))
+        try:
+            drawing.close_document(drw)
+        except Exception:
+            pass
+        return "precision failure -> warning (%r), tolerance applied" % (
+            str(got.get("warning"))[:60],)
+
+    r.check("tolerance precision failure keeps a receipt",
+            _tolerance_precision_failure_keeps_a_receipt)
+
     def _sketch_geometry_is_exact_and_honest():
         """Report 2026-11-12 §3 (the last P0 gap): the outline, point by point.
 
