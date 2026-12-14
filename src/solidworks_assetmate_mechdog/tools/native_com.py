@@ -37,6 +37,35 @@ import os
 from .. import sw_session
 
 
+TYPELIB = "{83A33D31-27C5-11CE-BFD4-00400513BB57}"
+# The generated module is named "...x0x<major>x0" from the RUNNING revision (32 for SW2024/25,
+# 34 for SW2026). A hardcoded name is a different bug on every machine that is not the author's
+# (measured 2026-12-14: SW2026 reviewer hit "No module named ...x0x32x0" in add_balloon and
+# add_native_weld_symbol, because their only path to the typed interface was a bare
+# importlib.import_module with 32 baked in).
+
+
+def typed_module(major=None):
+    """The SolidWorks type library for THIS revision, creating the gencache if missing.
+
+    `gencache.EnsureModule` is the part that matters: on a machine where gen_py has never been
+    generated, `importlib.import_module("83A33D31-...x0x32x0")` raises ModuleNotFoundError and
+    the tool looks broken. EnsureModule builds the cache first, then returns the module.
+    """
+    from win32com.client import gencache
+
+    revision = sw_session.sw_version() or ""
+    try:
+        major = int(major or str(revision).split(".")[0])
+    except (TypeError, ValueError):
+        major = 32
+    module = gencache.EnsureModule(TYPELIB, 0, major, 0)
+    if module is None:
+        raise ComScopeError("com_typelib_unavailable",
+                            "gencache could not load the SolidWorks type library")
+    return module
+
+
 class ComScopeError(RuntimeError):
     """A tool-level failure with a machine-readable code.
 

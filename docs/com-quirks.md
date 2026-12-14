@@ -7878,3 +7878,53 @@ default:      ok, edges 28, hatch 2
 
 **为了让一个用例「能跑」，先花 3 分钟挑夹具，比反复调超时和预算划算。**
 前面两轮都在用 20 件的装配硬碰，时间全花在等它卡住上。
+
+---
+
+## 2026-12-14（v0.8.384）反馈单处理：一个未绑定、一个分类、一个硬编码模块名
+
+### 1. `warnings` 在第 9241 行被用，在第 9364 行才绑定（P0）
+
+`add_dimension_tolerance` 在 `SetPrecision3` 抛异常时走 `except` 里的
+`warnings.append(...)`，而 `warnings = []` 在 123 行之后 → `UnboundLocalError`
+被外层包成 `tolerance_failed cannot access local variable 'warnings'`。
+
+**这是同一形状第三次**（v0.8.199、v0.8.372、本次），所以这次不只修，还加了两道静态闸：
+
+| 新增检查 | 抓什么 | 已验证 |
+|---|---|---|
+| `check_local_binding_order` | 函数内 `NAME.append(...)` / `NAME[k]=` 出现在 `NAME = ...` 之前 | 对 HEAD 版 drawing.py **命中 9241 行**，修后 0 |
+| `check_format_arity` | `"%r" % (a, b)` 占位符与元组长度不匹配 | 对 HEAD 版 smoke.py **命中 3163 / 3191 / 3224**，修后 0 |
+
+第二条是顺带发现的：smoke 里三处断言把两个值塞进一个 `%r`，`TypeError` 发生在**构造断言消息**时，
+于是真正的 `balloon_error`（"No module named ...x0x32x0"）被 "not all arguments converted" 盖掉 ——
+和 §1 的 `warnings` 一样，**错误信息本身成了掩盖机制**。
+
+### 2. `hole_callouts` 的「未检查」被记成「步骤失败」（P1）
+
+`add_hole_callouts` 在视图里没有圆边时返回 `verdict: nothing_to_annotate, ok: false`
+（`ok` 跟着 `created` 走）。管线把它记成 failed step，于是普通钣金件出图报
+`失败: hole_callouts`，四条例行用例和三组 A/B/C 一起倒。
+
+改法（`_step_state`）：
+- `nothing_to_annotate` → **warning**（没得检查 ≠ 检查失败）
+- `no_native_callout` → **partial**（孔在、API 拒绝标注，是真实缺口，但不致命）
+- 真崩溃 → 仍然 failed
+
+本地复跑：`delivery_check crash is counted once` 现在只报 `blocker`，不再多一个 `failed_step`。
+
+### 3. 气球/焊接符号在 SW2026 上必然不可用（P1）
+
+`_imodel_doc()` 用的是 `importlib.import_module("83A33D31-...x0x32x0")`，gen_py 路径还写死
+`3.11`。SW2026 是 34 号类型库、Python 3.13 的缓存也不在那个目录 → `No module named`，
+两个工具在新机器上「看起来不支持」。
+
+改法：`native_com.typed_module()` —— 用 `sw_version()` 取主版本 + `gencache.EnsureModule`
+（缺缓存会现建），`drawing.py` 里四处硬编码导入全部收敛到它。
+
+### 顺带（未改行为）
+
+- `OUTLINE_MARGIN_M` 的注释原写「每边 11.9 mm」，与代码（每边 0.0059）矛盾，已改正；
+  再测 door + 接槽 1:1/1:2，L=R=B=T = 0.0059 精确。
+- `no_view_overlap` 的 blocker 原来只说「有视图互相重叠」，现在列出是哪两个视图、哪一页。
+- 反馈里 A2 三视图重叠在本机（接槽）**复现不出**（A2/A3 三视图 blockers 空），仍待对方夹具。

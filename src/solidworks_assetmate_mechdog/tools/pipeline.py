@@ -230,9 +230,25 @@ def _step_state(payload):
             "center_marks_not_created", "center_marks_nothing_to_mark",
             "center_marks_not_supported"))
         unverifiable = unverifiable or _benign
-        status = ("warning" if (non_blocking or unverifiable)
+        # 0.8.384 (report 2026-12-14 §2): hole callouts answer "I had nothing to check" with
+        # `verdict: nothing_to_annotate` and `ok: false` (ok follows `created`). Recording
+        # that as a FAILED step made `produce_drawing` answer `失败: hole_callouts` on every
+        # part whose view shows no circular edge — which is most sheet-metal work — and took
+        # four smoke cases and all three A/B/C groups down with it. The tool's own manifest
+        # says the face ledger cannot decide this, so "not checked" must not read as "failed".
+        #
+        # `no_native_callout` is different: holes WERE found and the API refused to annotate
+        # them. That is a real gap in the sheet, so it stays `partial` (named, not fatal).
+        _hole_noop = bool(isinstance(payload, dict)
+                          and "holes_found" in payload
+                          and payload.get("verdict") == "nothing_to_annotate")
+        _hole_unsupported = bool(isinstance(payload, dict)
+                                 and "holes_found" in payload
+                                 and payload.get("verdict") == "no_native_callout")
+        status = ("warning" if (non_blocking or unverifiable or _hole_noop)
                   else "ok" if ok
-                  else ("partial" if verdict == "partial" else "failed"))
+                  else ("partial" if (verdict == "partial" or _hole_unsupported)
+                        else "failed"))
         return ok, status, non_blocking
     except Exception:
         return False, "failed", False

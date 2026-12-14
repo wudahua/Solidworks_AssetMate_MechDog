@@ -13129,7 +13129,136 @@ def assert_bom_reports_how_it_tried_to_load_components():
     return "the resolve attempt, its API, its return and the rebuild are all reported"
 
 
+def assert_static_checks_catch_their_own_counterexamples():
+    """0.8.384 (report 2026-12-14) — a checker that cannot fail is decoration.
+
+    Two new static checks were added because three releases shipped the same two bug shapes:
+
+      * a local mutated before it is bound (`warnings.append` 123 lines above `warnings = []`)
+        -> `UnboundLocalError` wrapped into a vague tool error;
+      * `"%r" % (error, message)` -> `TypeError` raised while BUILDING an assertion message,
+        which replaced the real receipt with "not all arguments converted".
+
+    This asserts BOTH directions: the checker flags synthetic breakage, and the repository is
+    clean. Without the first half, a silent no-op would look exactly like compliance.
+
+    BEHAVIOURAL: writes two tiny modules and runs the real checkers.
+    """
+    import importlib.util
+    import os
+    import tempfile
+
+    spec = importlib.util.spec_from_file_location(
+        "assetmate_static_check", os.path.join(os.path.dirname(__file__), "static_check.py"))
+    checker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checker)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        broken_binding = os.path.join(tmp, "bind.py")
+        binding_source = """
+def add(x):
+    try:
+        if x:
+            warnings.append("boom")
+    except Exception:
+        pass
+    warnings = []
+    return warnings
+"""
+        with open(broken_binding, "w", encoding="utf-8") as fh:
+            fh.write(binding_source)
+        hits = checker.check_local_binding_order(broken_binding)
+        assert len(hits) == 1 and "warnings" in hits[0], hits
+
+        broken_format = os.path.join(tmp, "fmt.py")
+        format_source = """
+def f(a, b):
+    return "%r" % (a, b)
+"""
+        with open(broken_format, "w", encoding="utf-8") as fh:
+            fh.write(format_source)
+        hits = checker.check_format_arity(broken_format)
+        assert len(hits) == 1 and "2 value" in hits[0], hits
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    tools_dir = os.path.join(root, "src", "solidworks_assetmate_mechdog", "tools")
+    dirty = []
+    for name in sorted(os.listdir(tools_dir)):
+        if not name.endswith(".py"):
+            continue
+        path = os.path.join(tools_dir, name)
+        dirty.extend(checker.check_local_binding_order(path))
+        dirty.extend(checker.check_format_arity(path))
+    dirty.extend(checker.check_local_binding_order(
+        os.path.join(root, "src", "solidworks_assetmate_mechdog", "server.py")))
+    dirty.extend(checker.check_format_arity(os.path.join(root, "tests", "smoke.py")))
+    assert not dirty, "static checks report: %r" % (dirty[:5],)
+    return "both checks catch their counterexample and the tree is clean"
+
+
+def assert_hole_callouts_are_not_a_failed_step():
+    """0.8.384 (report 2026-12-14 §2) — "nothing to check" is not "the step crashed".
+
+    `add_hole_callouts` answers `verdict: nothing_to_annotate, ok: false` (ok follows
+    `created`) when a view shows no circular edge. The pipeline recorded that as a FAILED step,
+    so `produce_drawing` returned `delivery_incomplete / 失败: hole_callouts` on ordinary
+    sheet-metal work — four smoke cases and all three A/B/C groups fell with it.
+
+    `no_native_callout` is different: holes WERE found and the API refused. That stays
+    `partial` — named in `partial_steps`, not fatal.
+
+    BEHAVIOURAL: pure function, five real receipt shapes.
+    """
+    from solidworks_assetmate_mechdog.tools import pipeline as _p
+
+    cases = {
+        "nothing": ({"ok": False, "verdict": "nothing_to_annotate", "holes_found": 0},
+                    "warning"),
+        "unsupported": ({"ok": False, "verdict": "no_native_callout", "holes_found": 3},
+                        "partial"),
+        "partial": ({"ok": False, "verdict": "partial", "holes_found": 3}, "partial"),
+        "crash": ({"ok": False, "error": "hole_callouts_failed"}, "failed"),
+        "ok": ({"ok": True, "verdict": "ok", "holes_found": 2}, "ok"),
+    }
+    for label, (payload, expected) in cases.items():
+        _ok, status, _nb = _p._step_state(payload)
+        assert status == expected, "%s -> %s, expected %s" % (label, status, expected)
+    return "nothing_to_annotate is a warning; a refused annotation stays partial"
+
+
+def assert_the_typed_interface_is_not_imported_by_a_hardcoded_name():
+    """0.8.384 (report 2026-12-14 §3.1) — `x0x32x0` is the author's machine, not a constant.
+
+    `add_balloon` and `add_native_weld_symbol` reached the typed interface through
+    `importlib.import_module("83A33D31-...x0x32x0")` with the gen_py path pinned to Python
+    3.11. On the reviewer's SW2026 / Python 3.13 machine that raises ModuleNotFoundError, and
+    both tools read as "unsupported" — a 34-major typelib has a different module name.
+
+    `native_com.typed_module()` derives the major from the running revision and calls
+    `gencache.EnsureModule`, which BUILDS the cache when it is missing.
+
+    BEHAVIOURAL: imports the helper and checks the drawing module uses it.
+    """
+    from solidworks_assetmate_mechdog.tools import native_com as _n
+
+    assert callable(_n.typed_module), "typed_module disappeared"
+    import inspect
+
+    source = inspect.getsource(_n.typed_module)
+    assert "EnsureModule" in source, "typed_module no longer self-heals the gen_py cache"
+    assert "sw_version" in source, "the major version is hardcoded again"
+
+    drawing_src = _read("tools/drawing.py")
+    assert 'import_module("83A33D31-27C5-11CE-BFD4-00400513BB57x0x32x0")' not in drawing_src, (
+        "a hardcoded generated-module name came back")
+    assert "typed_module()" in drawing_src, "the typed path no longer goes through the helper"
+    return "typed interfaces load through typed_module(), which ensures the cache first"
+
+
 BEHAVIOURAL_REGRESSIONS = [
+    ("0.8.384 static checks catch their counterexample", assert_static_checks_catch_their_own_counterexamples),
+    ("0.8.384 hole callouts are not a failed step", assert_hole_callouts_are_not_a_failed_step),
+    ("0.8.384 typed interface without hardcoded names", assert_the_typed_interface_is_not_imported_by_a_hardcoded_name),
     ("0.8.383 BOM reports its resolve attempt", assert_bom_reports_how_it_tried_to_load_components),
     ("0.8.382 duplicate balloon refused", assert_a_second_bom_balloon_is_refused_for_the_same_part),
     ("0.8.381 failed section keeps its verdict", assert_a_failed_section_still_reports_its_verdict),

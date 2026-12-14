@@ -378,7 +378,11 @@ def _standard_scale(fit, tolerance=0.05):
     return 0.002
 
 
-OUTLINE_MARGIN_M = 0.0119  # measured constant: GetOutline is 11.9 mm larger per side
+# TOTAL inflation of `GetOutline` per axis (11.9 mm). The box is inset by HALF this on each
+# side (5.95 mm). Re-measured 2026-11-28 and again 2026-12-14 on door + 接槽 at 1:1 and 1:2:
+# L=R=B=T = 0.0059 exactly. An earlier comment here said "11.9 mm per side", which invited a
+# "fix" that would deflate twice as far and hide real overlaps.
+OUTLINE_MARGIN_M = 0.0119
 
 #: How far `auto_fit` may ENLARGE beyond 1:1 (0.8.337). Enlarging is what fills a sheet when
 #: the part is small — before this, a Ø60 part stayed at 1:1 on an A3 and used 26% of it,
@@ -4628,8 +4632,8 @@ def _note_text(annotation):
                 _sys.path.insert(0, _path)
         except Exception:
             pass
-        mod = importlib.import_module("83A33D31-27C5-11CE-BFD4-00400513BB57x0x32x0")
-        note = mod.INote(specific._oleobj_)
+        from .native_com import typed_module
+        note = typed_module().INote(specific._oleobj_)
         return str(note.GetText() or "")
     except Exception:
         pass
@@ -5019,14 +5023,14 @@ def _imodel_doc(doc):
         mod.IModelDoc(doc._oleobj_).InsertBOMBalloon2(1, 3, 0, "", 0, "")
         -> 细节项目254, text '?'
     """
-    import importlib
-    import sys
+    # Was: importlib.import_module("...x0x32x0") with the gen_py path hardcoded to 3.11.
+    # On SW2026 the module is x0x34x0 and on Python 3.13 the cache lives elsewhere, so the
+    # import raised ModuleNotFoundError and BOTH balloon tools looked unsupported (report
+    # 2026-12-14 §3.1). `typed_module()` derives the major from the running revision and
+    # calls gencache.EnsureModule, which builds the cache when it is missing.
+    from .native_com import typed_module
 
-    cache = os.path.join(os.environ.get("TEMP", ""), "gen_py", "3.11")
-    if cache and cache not in sys.path:
-        sys.path.insert(0, cache)
-    module = importlib.import_module("83A33D31-27C5-11CE-BFD4-00400513BB57x0x32x0")
-    return module.IModelDoc(doc._oleobj_)
+    return typed_module().IModelDoc(doc._oleobj_)
 
 
 def add_balloon(drawing_path, view_name=None, edge_index=0, item=None,
@@ -9138,6 +9142,13 @@ def add_dimension_tolerance(drawing_path, value_mm, tolerance_type="bilateral",
     tolerance_type: bilateral (default, ±upper/lower) | symmetric | limit | basic |
     min | max | fit | fit_with_tolerance | none. upper/lower are in millimetres.
     """
+    # Bound FIRST, before any branch can append to it. Measured 2026-12-14 by a reviewer on
+    # SW2026: `SetPrecision3` threw, the except-branch did `warnings.append(...)` at the top
+    # of the function, and the local name was not bound until 120 lines later ->
+    # `UnboundLocalError` wrapped as `tolerance_failed`. Third time this class of bug shipped
+    # (v0.8.199 `_title_scale_synced`, v0.8.372 title block); `tests/static_check.py` now has
+    # a binding-order check so it cannot ship again.
+    warnings = []
     try:
         doc = _open_drawing(drawing_path)
         code = TOLERANCE_TYPES.get(str(tolerance_type).lower())
@@ -9220,17 +9231,8 @@ def add_dimension_tolerance(drawing_path, value_mm, tolerance_type="bilateral",
             # "35.000" is not what GB drawings show.
             precision_applied = None
             try:
-                import importlib
-                import sys as _sys
-                try:
-                    import win32com.client.gencache as _gc2
-                    _p2 = _gc2.GetGeneratePath()
-                    if _p2 and _p2 not in _sys.path:
-                        _sys.path.insert(0, _p2)
-                except Exception:
-                    pass
-                _m2 = importlib.import_module(
-                    "83A33D31-27C5-11CE-BFD4-00400513BB57x0x32x0")
+                from .native_com import typed_module
+                _m2 = typed_module()
                 _dd = _m2.IDisplayDimension(_ann.GetSpecificAnnotation._oleobj_)
                 _want = int(tolerance_precision)
                 _val_prec = int(_dd.GetPrimaryPrecision() or 2)
@@ -9361,7 +9363,8 @@ def add_dimension_tolerance(drawing_path, value_mm, tolerance_type="bilateral",
                 tolerance_not_rendered=True,
                 unit_suspect=unit_suspect)
 
-        warnings = []
+        # NOT re-initialised here: the block above may already have appended a precision
+        # warning, and a reset at this point silently dropped it (same bug family as P0).
         if rendered_text is None:
             warnings.append(
                 "读不到这个尺寸的公差文本（GetText 各槽均为空），"
@@ -10354,8 +10357,14 @@ def _delivery_check_impl(model_path, drawing_path, ai_supplied=None, require_gdt
                    for w in (audit.get("warnings") or [])
                    if w.get("issue") == "view_outside_sheet") or None)
                if "view_outside_sheet" in warnings else None)
-        record("no_view_overlap", "views_overlap" not in warnings,
-               "有视图互相重叠" if "views_overlap" in warnings else None)
+        _overlaps = [w for w in (audit.get("warnings") or [])
+                     if w.get("issue") == "views_overlap"]
+        record("no_view_overlap", not _overlaps,
+               ("视图重叠：%s" % "；".join(
+                   "%s（%s）" % (w.get("view"), w.get("sheet")) for w in _overlaps))
+               if _overlaps else None,
+               overlapping_pairs=[{"pair": w.get("view"), "sheet": w.get("sheet")}
+                                  for w in _overlaps])
         record("no_blank_view", "blank_view" not in warnings,
                "存在空白视图" if "blank_view" in warnings else None)
         record("dimensions_present", dim_total > 0, "%d 个尺寸" % dim_total,
@@ -12497,14 +12506,8 @@ def _dimension_selection_names(doc):
     import win32com.client as win
 
     try:
-        import win32com.client.gencache as _gencache
-        import importlib
-        import sys as _sys
-        cache = _gencache.GetGeneratePath()
-        if cache and cache not in _sys.path:
-            _sys.path.insert(0, cache)
-        _mod = importlib.import_module(
-            "83A33D31-27C5-11CE-BFD4-00400513BB57x0x32x0")
+        from .native_com import typed_module as _typed_module
+        _mod = _typed_module()
     except Exception:
         _mod = None
 

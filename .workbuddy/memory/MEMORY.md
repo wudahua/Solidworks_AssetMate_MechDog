@@ -47,7 +47,8 @@
 ## COM / SolidWorks 硬口径
 
 - **视图 outline**：`IView.GetOutline` 宽高各恒定虚胖 `OUTLINE_MARGIN_M = 0.0119`（与比例无关）。一切 overlap / 出界 / 打包用 `drawing.precise_outline()`（O(1) 零 COM）；`ink_outline()` 已删——四条取点路全断（`GetVisibleEntities2` 返回**轮廓边**、`GetStartVertex` 恒 `None`、`IBody2.GetVertices` 对全圆边返 None、`ICurve` 无 `GetEndPoint`）。圆边只能用 `ICurve.CircleParams`。
-- 模型坐标→视图坐标**没有可用 API**（`GetViewPlaneNormal` 不存在、`ModelToViewTransform` 不是行主序 4x4）。只能用「视图 deflated 宽高 vs 包围盒三轴 extent」尺寸匹配，误差相同（正立方体）返回 `axes_ambiguous` **拒绝而不是猜**。
+- 模型↔图纸映射**有 API**（0.8.374 实测推翻旧结论）：`IView.ModelToViewTransform.ArrayData` 16 个数 = 旋转 `[0..8]` + 平移 `[9..11]` + 比例 `[12]`，用 `geometry.view_frame()` / `point_through()`。注意坐标有**三套**：`ICurveParamData` 是视图局部、`IVertex.GetPoint` 是模型、平移是纸面。`GetViewPlaneNormal` 确实不存在（仍用 `GetOrientationName` 判视图方向）。
+- `GetOutline` 是**总**虚胖 0.0119 m（每边 0.0059），`precise_outline()` 已按每边减半，别再改成「每边 11.9」。
 - 标注类型：`IAnnotation.GetType` 是**属性**（`int(GetType())` 必抛 TypeError）；尺寸 4、note 6；`IDisplayDimension.GetType` 5=直径、2=线性。尺寸显示文本在 `GetText(1)`，`GetText()` 返回空串。
 - `GetDimension2` 在 `IDisplayDimension` 上，`IAnnotation` 没有；删除/测量前先 `win.Dispatch(ann.GetSpecificAnnotation)`。
 - 读 `GetName` / `GetAnnotation` 一类必须**先 Dispatch 再取**（属性/方法两种形态都兼容），否则静默 None。

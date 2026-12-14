@@ -417,6 +417,155 @@ def check_bare_names(path):
     return problems
 
 
+MUTATING_METHODS = {"append", "extend", "insert", "add", "update", "setdefault",
+                     "pop", "remove", "discard", "clear", "sort", "reverse", "appendleft"}
+
+
+def _placeholder_count(fmt):
+    """How many arguments a %-format string consumes. `%%` is a literal, not a slot."""
+    count, i = 0, 0
+    while i < len(fmt):
+        if fmt[i] != "%":
+            i += 1
+            continue
+        if i + 1 < len(fmt) and fmt[i + 1] == "%":
+            i += 2
+            continue
+        i += 1
+        while i < len(fmt) and fmt[i] in "-+ #0":
+            i += 1
+        while i < len(fmt) and (fmt[i].isdigit() or fmt[i] == "."):
+            i += 1
+        if i < len(fmt):
+            count += 1
+            i += 1
+    return count
+
+
+def check_format_arity(path):
+    """`"%r" % (a, b)` — a TypeError raised while BUILDING an error message.
+
+    Two shipped copies on 2026-12-14 (report §3.2): the balloon and weld-symbol smoke cases
+    each formatted one `%r` with `(error, message)`, so the real receipt
+    (`balloon_error`, "No module named ...") was replaced by
+    `TypeError: not all arguments converted during string formatting`. The failure was in the
+    ASSERTION MESSAGE, which is the worst place: it hides the bug it is reporting.
+
+    Only literal formats with a tuple RHS are checked; anything dynamic is left alone.
+    """
+    problems = []
+    tree = ast.parse(open(path, encoding="utf-8").read(), filename=path)
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod)):
+            continue
+        left, right = node.left, node.right
+        if not (isinstance(left, ast.Constant) and isinstance(left.value, str)):
+            continue
+        if not isinstance(right, ast.Tuple) or any(
+                isinstance(elt, ast.Starred) for elt in right.elts):
+            continue
+        if "%(" in left.value:
+            continue
+        expected = _placeholder_count(left.value)
+        if expected and expected != len(right.elts):
+            problems.append(
+                "%s:%d: format string has %d placeholder(s) but the tuple has %d value(s)"
+                % (os.path.basename(path), node.lineno, expected, len(right.elts)))
+    return problems
+
+
+def check_local_binding_order(path):
+    """A local mutated (`.append` / `x[k] = v`) before it is ever bound.
+
+    Three releases shipped this exact bug, each as a runtime `UnboundLocalError` that the
+    outer `except Exception` turned into a vague tool error:
+
+        v0.8.199  _title_scale_synced  -> None, then .append()
+        v0.8.372  title block          -> same shape
+        v0.8.383  add_dimension_tolerance: `warnings.append(...)` near the top,
+                  `warnings = []` 123 lines later. A reviewer on 2026-12-14 hit it the moment
+                  `SetPrecision3` threw -> `tolerance_failed cannot access local variable`.
+
+    `check_bare_names` only looks at MODULE-level names (deliberately; a general checker
+    produced 125 false positives), so a local bound in the wrong ORDER is invisible to it.
+
+    Narrow on purpose: only MUTATION-shaped uses are checked (`NAME.append(...)`,
+    `NAME[k] = v`). Flagging plain reads needs flow analysis and drowns the check in noise.
+    """
+    tree = ast.parse(open(path, encoding="utf-8").read(), filename=path)
+    module_imports, module_defined = _module_scope(tree)
+    module_names = module_imports | module_defined
+    problems = []
+
+    def nodes_of_scope(func):
+        """Every node in this function's OWN scope (nested defs/lambdas excluded)."""
+        stack = list(ast.iter_child_nodes(func))
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
+                                 ast.ClassDef,
+                                 # comprehensions bind their OWN loop variable (Python 3
+                                 # scope), so `[item.pop() for item in xs]` must not be read
+                                 # as mutating the outer `item`. 46 false positives on
+                                 # drawing.py traced to exactly this.
+                                 ast.ListComp, ast.SetComp, ast.DictComp,
+                                 ast.GeneratorExp)):
+                continue
+            yield node
+            stack.extend(ast.iter_child_nodes(node))
+
+    def check_scope(func, label):
+        params = _params(func)
+        declared_global, declared_nonlocal = set(), set()
+        assigns, mutations = {}, []
+        for node in nodes_of_scope(func):
+            if isinstance(node, ast.Global):
+                declared_global.update(node.names)
+            elif isinstance(node, ast.Nonlocal):
+                declared_nonlocal.update(node.names)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                # MIN, not setdefault: the walk order is a LIFO stack, so the first hit is
+                # arbitrary. `setdefault` recorded the LAST assignment of two and produced
+                # 46 false positives on `grouped`/`item` in add_hole_callouts.
+                assigns[node.id] = min(assigns.get(node.id, 10 ** 9), node.lineno)
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                assigns[node.name] = min(assigns.get(node.name, 10 ** 9), node.lineno)
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                    and isinstance(node.func.value, ast.Name) \
+                    and node.func.attr in MUTATING_METHODS:
+                mutations.append((node.lineno, node.func.value.id))
+            elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store) \
+                    and isinstance(node.value, ast.Name):
+                mutations.append((node.lineno, node.value.id))
+        for line, name in mutations:
+            if (name in params or name in module_names
+                    or name in declared_global or name in declared_nonlocal):
+                continue
+            bound_at = assigns.get(name)
+            if bound_at is not None and bound_at > line:
+                problems.append(
+                    "%s:%d: %s mutates %r at line %d but binds it first at line %d "
+                    "(UnboundLocalError on that path)"
+                    % (os.path.basename(path), line, label, name, line, bound_at))
+
+    def visit(func, prefix=""):
+        check_scope(func, prefix + func.name)
+        for node in ast.walk(func):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not func:
+                # only direct-ish nesting matters; ast.walk reaches every descendant, and
+                # check_scope on the parent already excluded nested bodies
+                visit(node, prefix + func.name + ".")
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            visit(node)
+        elif isinstance(node, ast.ClassDef):
+            for sub in node.body:
+                if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    visit(sub, node.name + ".")
+    return sorted(set(problems))
+
+
 def check_param_descriptions(server_path):
     """Every @mcp.tool() parameter must carry a description in the generated schema.
 
@@ -485,9 +634,12 @@ def main():
             problems.extend(check_property_traps(module_path, PROPERTY_TRAPS))
             problems.extend(check_duplicate_defs(module_path))
             problems.extend(check_bare_names(module_path))
+            problems.extend(check_local_binding_order(module_path))
+            problems.extend(check_format_arity(module_path))
     problems.extend(check_property_traps(SERVER, PROPERTY_TRAPS))
     problems.extend(check_duplicate_defs(SERVER))
     problems.extend(check_bare_names(SERVER))
+    problems.extend(check_format_arity(SERVER))
     problems.extend(check_readme([t.name for t in tools]))
     problems.extend(check_stale_roadmap(README, PYPROJECT))
     problems.extend(check_wrapper_signatures(SERVER))

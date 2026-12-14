@@ -3160,7 +3160,10 @@ def main():
         if not built.get("ok"):
             raise FixtureMissing("an assembly that can produce a drawing")
         got = drawing.add_balloon(drw, edge_index=0, item="3", save=False)
-        assert got.get("ok") is True, "a native balloon was refused: %r" % (
+        # Two placeholders, two arguments. This line used to carry ONE `%r` and two
+        # values -> TypeError while BUILDING the message, which replaced the real
+        # `balloon_error` receipt with "not all arguments converted" (report 2026-12-14 §3.2).
+        assert got.get("ok") is True, "a native balloon was refused: %r / %r" % (
             got.get("error"), got.get("message"))
         assert got.get("text") == "3", (
             "the balloon does not carry the requested item number: %r" % (got.get("text"),))
@@ -3188,7 +3191,7 @@ def main():
         shutil.copy2(src, part)
         require(drawing.create_drawing(part, drw, views=["front"], paper="A3"))
         got = drawing.add_native_weld_symbol(drw, edge_index=0, save=False)
-        assert got.get("ok") is True, "a native weld symbol was refused: %r" % (
+        assert got.get("ok") is True, "a native weld symbol was refused: %r / %r" % (
             got.get("error"), got.get("message"))
         assert got.get("annotations_added") == 1, got
         assert got.get("weld_symbols_after") == 1, got
@@ -3221,7 +3224,7 @@ def main():
         shutil.copy2(src, part)
         require(drawing.create_drawing(part, drw, views=["front", "top"], paper="A3"))
         got = drawing.add_model_dimensions(drw, save=False)
-        assert got.get("ok") is True, "model dimensions were refused: %r" % (
+        assert got.get("ok") is True, "model dimensions were refused: %r / %r" % (
             got.get("error"), got.get("message"))
         added = got.get("added") or {}
         filled = [name for name, count in added.items() if isinstance(count, int) and count > 0]
