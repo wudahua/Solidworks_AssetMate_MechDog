@@ -30,7 +30,7 @@ from solidworks_assetmate_mechdog.tools import drawing, layout, pipeline   # noq
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _fixtures import FixtureMissing, resolve_part, exit_missing      # noqa: E402
+from _fixtures import drawing_is_usable, FixtureMissing, resolve_part, exit_missing      # noqa: E402
 
 try:
     SRC = resolve_part(script="tests/test_a_group.py")
@@ -73,7 +73,7 @@ def case_isometric_empty_view():
         # include an isometric view on purpose
         payload = pipeline.produce_drawing(part, output_path=drw,
                                            views=["front", "right", "isometric"])
-        if not payload.get("ok"):
+        if not drawing_is_usable(payload):
             return record("[A3] setup", False, payload.get("message") or "")
         views = payload.get("views") or []
         record("[A3] three views requested and produced", len(views) >= 3,
@@ -123,7 +123,7 @@ def case_nothing_disappears():
     shutil.copy2(SRC, part)
     try:
         payload = pipeline.produce_drawing(part, output_path=drw)
-        if not payload.get("ok"):
+        if not drawing_is_usable(payload):
             return record("[A5] setup", False, payload.get("message") or "")
 
         before = drawing.list_drawing_annotations(drw)
@@ -187,7 +187,7 @@ def case_gtol_visible_in_pdf():
     shutil.copy2(SRC, part)
     try:
         payload = pipeline.produce_drawing(part, output_path=drw)
-        if not payload.get("ok"):
+        if not drawing_is_usable(payload):
             return record("[A6] setup", False, payload.get("message") or "")
 
         gtol = drawing.add_geometric_tolerance(

@@ -36,7 +36,7 @@ SW_DRAWING_AUTOMATIC_VIEW_UPDATE = 90
 SW_DETAILING_NO_OPTION = 0
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _fixtures import FixtureMissing, resolve_part, exit_missing      # noqa: E402
+from _fixtures import drawing_is_usable, FixtureMissing, resolve_part, exit_missing      # noqa: E402
 
 try:
     SRC = resolve_part(script="tests/test_rollback.py")
@@ -162,7 +162,7 @@ def main():
 
     # A delivered file that a failed run must not overwrite.
     official_part, official_drw, official_payload = deliver_a_real_file(work)
-    record("[baseline] reference drawing produced", bool(official_payload.get("ok")),
+    record("[baseline] reference drawing produced", drawing_is_usable(official_payload),
            "dims=%s" % ((official_payload.get("dimension_gap") or {}).get("inserted")))
     official_stat = os.stat(official_drw)
     official_size, official_mtime = official_stat.st_size, official_stat.st_mtime_ns

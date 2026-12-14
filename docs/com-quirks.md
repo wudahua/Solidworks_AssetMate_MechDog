@@ -7928,3 +7928,44 @@ default:      ok, edges 28, hatch 2
   再测 door + 接槽 1:1/1:2，L=R=B=T = 0.0059 精确。
 - `no_view_overlap` 的 blocker 原来只说「有视图互相重叠」，现在列出是哪两个视图、哪一页。
 - 反馈里 A2 三视图重叠在本机（接槽）**复现不出**（A2/A3 三视图 blockers 空），仍待对方夹具。
+
+---
+
+## 2026-12-14（v0.8.385）反馈单里剩下的那个真 bug：`ok` 不等于「文件写出来了」
+
+### 反馈 §2 只修了一半
+
+0.8.384 把 `hole_callouts` 的「未检查」从 failed 改成 warning，但 `produce_drawing` 在
+**任何 partial 步骤** 下仍然返回 `ok:false, error:delivery_incomplete`（这是 0.8.290 的
+既定设计：批处理不能发缺主孔的图）。在 接槽 上这是**永久状态**——两个倒角配对直径
+（Ø14.2 / Ø17.2）几何上无法区分，`hole_callouts` 每次都是 `partial`。
+
+于是三个角例套件在 **setup** 就撞死，反馈记为 `test_save_paths 0/4`、`test_rollback 18/19`、
+`test_a_group 0/3`——每条用例都还没走到它要测的东西。
+
+更糟的是它们的默认夹具：`旋转轴.SLDPRT` 被 `delivery_check` 判 **blocker**
+（2 处装饰螺纹线注解，规格模型侧读不到），`produce_drawing` 对它的每次运行都不可能是 `ok`。
+也就是说：**默认夹具注定无法产出任何可用图**，三个套件在默认参数下必然全红。
+
+### 改法
+
+| 层 | 改动 |
+|---|---|
+| 测试语义 | `_fixtures.drawing_is_usable(payload)`：`ok` → 可用；`delivery_incomplete` + 有 `partial_steps` → **可用**（有名有姓的待办，不是坏图）；有 `blockers` 或保存失败 → 不可用 |
+| 三个套件 | setup 门从 `payload["ok"]` 换成 `drawing_is_usable()`；`[missing dir]` 用例从 `ok == exists` 改为 `usable == exists`（`ok` 从来不代表「文件写出来了」） |
+| 默认夹具 | `DEFAULT_PART` 从 旋转轴 换成 接槽（后者能产出可用图） |
+| 同名冲突用例 | 只有**打开失败**才算冲突；`delivery_incomplete` 时的消息讲的是孔标注，与同名无关 |
+
+### 结果
+
+| 套件 | 反馈 | 现在 |
+|---|---|---|
+| `test_save_paths` | 0/4 | **6/6** |
+| `test_rollback` | 18/19 | **19/19** |
+| `test_a_group` | 0/3（提前中止） | **16/16** |
+
+### 没改的产品语义（这是设计问题，不是 bug）
+
+`produce_drawing` 对「装饰螺纹线无规格」判 **blocker** 是对的（GB 要求写 M10×1 之类），
+但工具**自己无法补齐**，调用方也没有「已知并接受」的通道。要不要加
+`acknowledge=[...]`（放行已知 blocker 并在回执里记账）是个产品决定，本轮没动。

@@ -28,7 +28,7 @@ from solidworks_assetmate_mechdog.sw_session import get_sw              # noqa: 
 from solidworks_assetmate_mechdog.tools import drawing, pipeline        # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _fixtures import FixtureMissing, resolve_part, exit_missing      # noqa: E402
+from _fixtures import drawing_is_usable, FixtureMissing, resolve_part, exit_missing      # noqa: E402
 
 try:
     SRC = resolve_part(script="tests/test_save_paths.py")
@@ -69,8 +69,10 @@ def case_readonly_target():
     work, part, drw = fresh("ro")
     try:
         first = pipeline.produce_drawing(part, output_path=drw)
-        if not first.get("ok"):
-            return record("[readonly] setup", False, "the baseline run failed")
+        if not drawing_is_usable(first):
+            return record("[readonly] setup", False,
+                          "the baseline run failed: %r / steps=%r"
+                          % (first.get("error"), first.get("partial_steps")))
         size_before = os.stat(drw).st_size
         make_readonly(drw)
         try:
@@ -99,8 +101,10 @@ def case_overwrite_guard():
     work, part, drw = fresh("ow")
     try:
         first = pipeline.produce_drawing(part, output_path=drw)
-        if not first.get("ok"):
-            return record("[overwrite] setup", False, "the baseline run failed")
+        if not drawing_is_usable(first):
+            return record("[overwrite] setup", False,
+                          "the baseline run failed: %r / steps=%r"
+                          % (first.get("error"), first.get("partial_steps")))
         stamp = os.stat(drw).st_mtime_ns
         size = os.stat(drw).st_size
         second = pipeline.produce_drawing(part, output_path=drw, overwrite=False)
@@ -110,7 +114,7 @@ def case_overwrite_guard():
                "ok=%s error=%s unchanged=%s" % (second.get("ok"), second.get("error"), unchanged))
         # And with the flag it must actually replace it.
         third = pipeline.produce_drawing(part, output_path=drw, overwrite=True)
-        record("[overwrite] replaces with the flag", bool(third.get("ok")),
+        record("[overwrite] replaces with the flag", drawing_is_usable(third),
                "ok=%s error=%s" % (third.get("ok"), third.get("error")))
         return None
     finally:
@@ -131,8 +135,10 @@ def case_same_name_conflict():
     try:
         shutil.copy2(SRC, part_b)
         first = pipeline.produce_drawing(part_a, output_path=drw_a)
-        if not first.get("ok"):
-            return record("[same name] setup", False, "the baseline run failed")
+        if not drawing_is_usable(first):
+            return record("[same name] setup", False,
+                          "the baseline run failed: %r / steps=%r"
+                          % (first.get("error"), first.get("partial_steps")))
         # part_a is open (produce_drawing opened it and did not close it). Opening
         # part_b — same basename, different folder — is the conflict.
         second = pipeline.produce_drawing(part_b, output_path=os.path.join(work_b, "d.SLDDRW"))
@@ -140,7 +146,10 @@ def case_same_name_conflict():
                (not second.get("ok")) or bool(second.get("drawing")),
                "ok=%s error=%s msg=%s" % (second.get("ok"), second.get("error"),
                                           (second.get("message") or "")[:60]))
-        if not second.get("ok"):
+        # Only a failed OPEN is a name conflict. A run that produced its own (incomplete)
+        # drawing did not hit one — its message is about hole callouts and proves nothing
+        # about the same-name rule.
+        if not second.get("ok") and second.get("error") != "delivery_incomplete":
             msg = (second.get("message") or "") + " " + str(second.get("error") or "")
             record("[same name] message explains the conflict",
                    any(k in msg for k in ("same name", "同名", "already open", "已打开",
@@ -162,8 +171,11 @@ def case_output_dir_missing():
     try:
         payload = pipeline.produce_drawing(part, output_path=drw)
         exists = os.path.exists(drw)
+        # `ok` means "the delivery is COMPLETE", not "a file was written" (see
+        # `_fixtures.drawing_is_usable`). Comparing it to `exists` failed on any part whose
+        # hole callouts are partial even though the save path worked perfectly.
         record("[missing dir] either writes the file or refuses",
-               bool(payload.get("ok")) == exists,
+               drawing_is_usable(payload) == exists,
                "ok=%s exists=%s error=%s" % (payload.get("ok"), exists, payload.get("error")))
         return None
     finally:

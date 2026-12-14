@@ -37,7 +37,12 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-DEFAULT_PART = os.path.join(ROOT, "测试用例", "旋转轴-工程图", "旋转轴.SLDPRT")
+# 0.8.385 (2026-12-14): the default used to be 旋转轴, which `delivery_check` blocks on a
+# PERMANENT defect — two cosmetic-thread annotations whose spec cannot be read from the model.
+# `produce_drawing` therefore answers `ok:false` on every run of it, and all three suites
+# aborted at setup ("0/4, 18/19, 0/3") before reaching what they test. 接槽 is the fixture the
+# smoke suite already uses for driven dimensions and it produces a usable (if partial) sheet.
+DEFAULT_PART = os.path.join(ROOT, "测试用例", "接槽.SLDPRT")
 
 _GUIDANCE = """\
 夹具缺失：{path}
@@ -91,3 +96,28 @@ def exit_missing(exc):
     """Print the guidance and exit 2 — 'skipped', not 'failed'."""
     sys.stderr.write("\n%s\n" % exc)
     raise SystemExit(2)
+
+
+def drawing_is_usable(payload):
+    """A produce_drawing receipt that produced a usable sheet, even if it is INCOMPLETE.
+
+    2026-12-14 (report §2): `produce_drawing` answers `ok:false, error:delivery_incomplete`
+    whenever a step is partial — by design, so a batch runner does not ship a sheet missing
+    its main bore. On 接槽 that is PERMANENT: two chamfer-paired diameters (Ø14.2, Ø17.2)
+    cannot be told apart from geometry, so `hole_callouts` is `partial` on every run.
+
+    These three suites exist to test SAVE PATHS and ROLLBACK, not completeness. Gating their
+    setup on `ok` made them report 0/4, 18/19 and 0/3 — the report read that as "the product
+    is broken", but each case aborted before reaching what it was written to check.
+
+    The distinction this keeps: `blockers` are hard defects (reject), `partial_steps` are
+    named and counted (a usable sheet plus a to-do list). `ok` alone cannot tell them apart.
+    """
+    if not isinstance(payload, dict):
+        return False
+    if payload.get("ok"):
+        return True
+    if payload.get("blockers"):
+        return False
+    return (payload.get("error") == "delivery_incomplete"
+            and bool(payload.get("partial_steps")))

@@ -13255,7 +13255,56 @@ def assert_the_typed_interface_is_not_imported_by_a_hardcoded_name():
     return "typed interfaces load through typed_module(), which ensures the cache first"
 
 
+def assert_a_usable_sheet_is_not_the_same_as_a_complete_delivery():
+    """0.8.385 (report 2026-12-14 §2, second half) — `ok` collapsed two different questions.
+
+    `produce_drawing` answers `ok:false, error:delivery_incomplete` whenever a step is
+    partial, by design (a batch runner must not ship a sheet missing its main bore). On 接槽
+    that is permanent: two chamfer-paired diameters cannot be told apart, so `hole_callouts`
+    is partial on every run.
+
+    The three corner-case suites (`test_save_paths`, `test_rollback`, `test_a_group`) then
+    aborted at their SETUP, before reaching what they test — reported as "0/4, 18/19, 0/3".
+    Their default fixture was worse still: 旋转轴 is blocked outright by unlabelable cosmetic
+    threads, so no run of it can ever be `ok`.
+
+    This pins the distinction the tests now use: `ok` (complete delivery) vs a sheet that
+    exists and is usable with named gaps. Blockers still reject — that half must not rot.
+
+    BEHAVIOURAL: imports the helper the three suites share.
+    """
+    import importlib.util
+    import os
+
+    from solidworks_assetmate_mechdog.tools import pipeline as _pipeline
+
+    assert callable(_pipeline.produce_drawing), "the pipeline entry disappeared"
+
+    spec = importlib.util.spec_from_file_location(
+        "assetmate_fixtures", os.path.join(os.path.dirname(__file__), "_fixtures.py"))
+    fx = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fx)
+
+    assert fx.drawing_is_usable({"ok": True}), "a complete run must be usable"
+    assert fx.drawing_is_usable({"ok": False, "error": "delivery_incomplete",
+                                "partial_steps": ["hole_callouts"], "blockers": []}), (
+        "an incomplete-but-written sheet is still a usable baseline for a save-path test")
+    assert not fx.drawing_is_usable({"ok": False, "error": "delivery_incomplete",
+                                     "partial_steps": [], "blockers": ["图纸有 2 处装饰螺纹线"]}), (
+        "a blocker must still reject — otherwise a broken sheet passes as usable")
+    assert not fx.drawing_is_usable({"ok": False, "error": "output_locked"}), (
+        "a save failure is not a usable sheet")
+    assert not fx.drawing_is_usable(None)
+
+    default = os.path.basename(fx.DEFAULT_PART)
+    assert default == "接槽.SLDPRT", (
+        "the shared default fixture is %r again; 旋转轴 is blocked by unlabelable cosmetic "
+        "threads and every suite aborts at setup" % (default,))
+    return "usable != complete: partial accepted, blockers and save failures rejected"
+
+
 BEHAVIOURAL_REGRESSIONS = [
+    ("0.8.385 usable sheet is not a complete delivery", assert_a_usable_sheet_is_not_the_same_as_a_complete_delivery),
     ("0.8.384 static checks catch their counterexample", assert_static_checks_catch_their_own_counterexamples),
     ("0.8.384 hole callouts are not a failed step", assert_hole_callouts_are_not_a_failed_step),
     ("0.8.384 typed interface without hardcoded names", assert_the_typed_interface_is_not_imported_by_a_hardcoded_name),

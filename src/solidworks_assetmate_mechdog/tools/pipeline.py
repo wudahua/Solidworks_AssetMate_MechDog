@@ -521,6 +521,12 @@ def produce_drawing(model_path, output_path=None, paper="A3", views=None,
             # 0.8.323 (report 2026-11-14 v0.8.322 §8): the critical gate needs to know
             # WHICH failure this is, not just that `blocking` said false.
             _step["error"] = str(payload.get("error"))
+        # 0.8.385 (report 2026-12-14 §2): `warning` vs `partial` is decided from the tool's
+        # `verdict`, and a reader could not see WHICH verdict produced it — "nothing to
+        # annotate" (a no-op) and "the API refused the holes" (a real gap) both had
+        # `status` only. Carry the verdict so the next report names its own case.
+        if isinstance(payload, dict) and payload.get("verdict"):
+            _step["verdict"] = str(payload.get("verdict"))
         if _non_blocking:
             _step["non_blocking"] = True
         if (isinstance(payload, dict) and "effective" in payload
