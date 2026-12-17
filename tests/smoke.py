@@ -439,7 +439,14 @@ def main():
         payload = require(recolor.recolor_assembly(asm_copy, palette, apply=True, save=False))
         assert payload["painted_components"] >= 1
         assert payload.get("readback_verified") is True, "readback mismatch: %s" % payload.get("readback_sample")
-        return "%d painted (not saved), readback verified" % payload["painted_components"]
+        # 0.8.386/0.8.387 (report 2026-12-17): the receipt must say WHAT it verified.
+        assert payload.get("property_readback_verified") is True
+        assert payload.get("readback_scope") == "component_property_only", payload.get("readback_scope")
+        assert payload.get("visual_verified") is None, "a pixel check was claimed"
+        assert "不证明视口" in str(payload.get("warning") or ""), payload.get("warning")
+        assert isinstance(payload.get("parts_with_own_appearance"), list)
+        return "%d painted (not saved), property-only readback, own-appearance parts=%d" % (
+            payload["painted_components"], len(payload.get("parts_with_own_appearance") or []))
 
     r.check("recolor_assembly apply (in memory)", _apply_no_save)
 

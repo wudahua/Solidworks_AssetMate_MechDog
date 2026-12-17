@@ -286,6 +286,28 @@ def recolor_assembly(assembly_path, palette, apply=False, save=True, scope="comp
             })
         readback_ok = bool(readback) and all(item["matches"] for item in readback)
 
+        # 0.8.387 (report 2026-12-17 §2/§3): a component-level color can be SHADOWED by the
+        # part document's own appearance — written and read back fine, never visible. We
+        # cannot see pixels here, but we CAN see whether the part document carries its own
+        # non-default color (default is white [1,1,1]). Those are the parts that may not
+        # show the component override; name them so the caller can switch to scope="part".
+        own_appearance = []
+        for comp in sample_components:
+            try:
+                model = comp.GetModelDoc2
+            except Exception:
+                model = None
+            if model is None:
+                continue
+            try:
+                part_rgb = rgb_of(model.MaterialPropertyValues)
+            except Exception:
+                part_rgb = None
+            if part_rgb and any(abs(c - 1.0) > 0.02 for c in part_rgb[:3]):
+                own_appearance.append({"part": part_name(comp.Name2),
+                                       "part_color": part_rgb,
+                                       "component": comp.Name2})
+
         base.update({
             "applied": True,
             "painted_components": painted,
@@ -301,7 +323,14 @@ def recolor_assembly(assembly_path, palette, apply=False, save=True, scope="comp
             "property_readback_verified": readback_ok,
             "readback_scope": READBACK_SCOPE["component"],
             "visual_verified": None,
+            "parts_with_own_appearance": own_appearance,
         })
+        if own_appearance:
+            base["visibility_warning"] = (
+                "%d 个零件的零件文档自带颜色（见 parts_with_own_appearance）——SolidWorks 2026 上"
+                "组件级覆盖可能被零件外观压过而看不见（report 2026-12-17）。这些零件请用 "
+                "scope=\"part\" 重涂。这只是读零件属性的提示，不是像素验证。"
+                % len(own_appearance))
         if readback_ok:
             base["warning"] = (
                 "readback_verified 只证明组件属性被写入并读回，**不证明视口显示了这个颜色**。"

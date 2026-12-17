@@ -8011,3 +8011,18 @@ AdvancedGraphics/ApplyAppearance/ApplyColorToPart/BlendColor，缺接口就跳�
 正是反馈里让颜色显示出来的那套组合。`save=True` 会写零件文件；回执带 `previous_part_colors` 可撤销。
 
 实测本机：2 个零件上色、3 个组件覆盖被移除、零件读回匹配、`visual_verified: None`。
+
+---
+
+## 2026-12-17（v0.8.387）补反馈 §2/§3 最后一个建议：零件自带颜色会被点名
+
+反馈第 3 条建议「或在检测到组件已有零件级外观时，提示调用方当前写入可能不可见」——
+`scope="component"` 在 apply 之后读每个抽样组件的**零件文档** `MaterialPropertyValues`，
+非白（>0.02）就记进 `parts_with_own_appearance` 并附 `visibility_warning`，提示改用 `scope="part"`。
+
+这只是**读属性**的启发式（默认白 [1,1,1]），不是像素验证 —— 回执里写清了。
+本机实测：显示器固定支架组件 P02 的零件文档带 `[0.09, 0.6, 0.89]`，被点名。
+
+另记一条事故：前几轮探针用 `save=False` 改了零件内存颜色但没还原，导致本机 P01 内存里带蓝——
+`git status` 确认磁盘文件未变（mtime 仍是 10 月），已把 P01 内存颜色改回白色。
+**探针改了内存必须还原，smoke 用例已有 `previous_part_colors` 还原习惯。**

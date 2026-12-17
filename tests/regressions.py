@@ -13369,6 +13369,13 @@ def assert_recolor_says_what_it_verified():
     assert "RemoveMaterialProperty2" in src, "scope=part no longer removes the override"
     assert "GetMaterialVisualProperties" in src and "SetMaterialVisualProperties" in src
     assert "不证明视口" in src, "the property-readback warning is gone"
+    assert '"parts_with_own_appearance"' in src and "visibility_warning" in src, (
+        "the shadow heuristic (parts whose own color may hide the component override) is gone")
+    from solidworks_assetmate_mechdog.tools import recolor as _rc2
+
+    # component scope must still work on a palette that needs no COM: the scope guard runs
+    # before anything else; own-appearance detection is post-apply and reported as a list
+    assert hasattr(_rc2, "VALID_SCOPES")
     return "component readback is labelled as property-only; scope=part removes the override"
 
 
