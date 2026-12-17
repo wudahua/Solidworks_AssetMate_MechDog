@@ -49,9 +49,145 @@ def describe_parts(components):
     return [groups[name] for name in sorted(groups)]
 
 
-def recolor_assembly(assembly_path, palette, apply=False, save=True):
-    """Dry-run by default. With apply=True, paints and returns previous colors for undo."""
+VALID_SCOPES = ("component", "part")
+# The property readback is NOT a visual check. Report 2026-12-17: on SolidWorks 2026 a
+# component-level color written and read back perfectly was invisible in the viewport, because
+# the part document / display-state appearance took precedence. The receipt says which kind of
+# proof it has, and never claims the screen was checked.
+READBACK_SCOPE = {
+    "component": "component_property_only",
+    "part": "part_property_only",
+}
+
+
+def _paint_parts(doc, matched, palette, save):
+    """Write each matched part's own color and drop the component override.
+
+    This is the sequence that made the color VISIBLE in report 2026-12-17: the part document
+    carries the color, and `RemoveMaterialProperty2` removes the component-level override that
+    otherwise shadows it. The `IMaterialVisualPropertiesData` flags are attempted but not
+    required — `GetMaterialVisualProperties` is missing on some bindings (measured SW 32.4:
+    "找不到成员"), and the color still applied.
+    """
     try:
+        doc.ResolveAllLightWeightComponents(True)
+    except Exception:
+        pass
+    try:
+        doc.ForceRebuild3(False)
+    except Exception:
+        pass
+
+    painted_parts, not_loaded, parts_readback = [], [], []
+    previous_part_colors = {}
+    seen = set()
+    components_done = 0
+    overrides_removed = 0
+    override_errors = []
+    for comp in matched:
+        name = part_name(comp.Name2)
+        if name in seen:
+            continue
+        seen.add(name)
+        model = None
+        try:
+            model = comp.GetModelDoc2
+        except Exception:
+            model = None
+        if model is None:
+            not_loaded.append(name)
+            continue
+        expected = palette[name]
+        try:
+            previous_part_colors[name] = rgb_of(model.MaterialPropertyValues)
+        except Exception:
+            previous_part_colors[name] = None
+        try:
+            model.MaterialPropertyValues = _color_array(expected)
+            try:
+                data = model.GetMaterialVisualProperties()
+                data.AdvancedGraphics = False
+                data.ApplyAppearance = True
+                data.ApplyMaterialColorToPart = True
+                data.BlendColor = True
+                model.SetMaterialVisualProperties(data, 1, "")
+            except Exception:
+                pass
+            if save:
+                try:
+                    model.SaveSilent
+                except Exception:
+                    pass
+            painted_parts.append(name)
+            actual = rgb_of(model.MaterialPropertyValues)
+            parts_readback.append({
+                "part": name,
+                "requested": expected,
+                "readback": actual,
+                "matches": bool(actual) and all(
+                    abs(a - b) <= 0.02 for a, b in zip(actual[:3], expected[:3])),
+            })
+        except Exception as exc:
+            not_loaded.append("%s (%s)" % (name, str(exc)[:40]))
+            continue
+    # drop the component-level override on EVERY matched component so the part color shows
+    for comp in matched:
+        try:
+            comp.RemoveMaterialProperty2(1, "")
+            overrides_removed += 1
+        except Exception as exc:
+            override_errors.append("%s: %s" % (comp.Name2, str(exc)[:50]))
+        components_done += 1
+    try:
+        doc.ForceRebuild3(False)
+    except Exception:
+        pass
+    if save:
+        try:
+            doc.SaveSilent
+        except Exception:
+            pass
+    readback_ok = bool(parts_readback) and all(i["matches"] for i in parts_readback)
+    return {
+        "applied": bool(painted_parts),
+        "scope": "part",
+        "painted_parts": painted_parts,
+        "previous_part_colors": previous_part_colors,
+        "painted_part_count": len(painted_parts),
+        "painted_components": components_done,
+        "overrides_removed": overrides_removed,
+        "override_errors": override_errors[:8],
+        "parts_not_loaded": not_loaded,
+        "readback_sample": parts_readback,
+        "saved": bool(save and painted_parts),
+        "readback_verified": readback_ok,
+        "property_readback_verified": readback_ok,
+        "readback_scope": READBACK_SCOPE["part"],
+        "visual_verified": None,
+        "note": ("scope=\"part\": 写零件文档颜色并移除组件级覆盖（RemoveMaterialProperty2）。"
+                 "仍只用 export_preview 目视核对；本回执不采样像素。"),
+    }
+
+
+def recolor_assembly(assembly_path, palette, apply=False, save=True, scope="component"):
+    """Dry-run by default. With apply=True, paints and returns previous colors for undo.
+
+    scope="component" (default): writes `IComponent2.MaterialPropertyValues`. Fast, does not
+    touch part files, but on SolidWorks 2026 a component override may be SHADOWED by the part's
+    own appearance and not show up on screen (report 2026-12-17).
+
+    scope="part": writes the PART document's color for each matched part and REMOVES the
+    component-level override (`RemoveMaterialProperty2`), which is what actually made the color
+    visible in that report. Modifies the part files when save=True.
+
+    Neither scope verifies pixels: `readback_verified` / `property_readback_verified` only mean
+    the COM property reads back what was written. `visual_verified` is always null.
+    """
+    try:
+        scope = str(scope or "component").strip().lower()
+        if scope not in VALID_SCOPES:
+            return error("bad_input", "Unknown scope %r (use one of: %s)"
+                         % (scope, ", ".join(VALID_SCOPES)))
         palette = normalize_palette(palette)
         doc = open_document(assembly_path, SW_DOC_ASSEMBLY)
         components = get_components(doc)
@@ -75,6 +211,7 @@ def recolor_assembly(assembly_path, palette, apply=False, save=True):
             "matched_components": len(matched),
             "palette_keys_not_found": missing,
             "applied": False,
+            "scope": scope,
         }
         if not matched:
             available = sorted(present)
@@ -99,6 +236,9 @@ def recolor_assembly(assembly_path, palette, apply=False, save=True):
             base["dry_run"] = True
             base["message"] = "Nothing changed. Call again with apply=true to paint."
             return ok(**base)
+
+        if scope == "part":
+            return ok(**dict(base, **_paint_parts(doc, matched, palette, save)))
 
         previous = {}
         painted = 0
@@ -154,16 +294,27 @@ def recolor_assembly(assembly_path, palette, apply=False, save=True):
                 name: rgb_of(values) for name, values in previous.items()
             },
             "readback_sample": readback,
+            # 0.8.386 (report 2026-12-17 §1): the old name hinted at a visual check it never
+            # did. Both names are kept — the old one for callers that gate on it — but the
+            # receipt now states the scope and that pixels were never looked at.
             "readback_verified": readback_ok,
+            "property_readback_verified": readback_ok,
+            "readback_scope": READBACK_SCOPE["component"],
+            "visual_verified": None,
         })
-        if not readback_ok:
+        if readback_ok:
+            base["warning"] = (
+                "readback_verified 只证明组件属性被写入并读回，**不证明视口显示了这个颜色**。"
+                "SolidWorks 2026 实测：零件级/显示状态外观会压过组件级覆盖（report 2026-12-17），"
+                "组件颜色写了却看不见。要真正着色请用 scope=\"part\"（写零件文档并移除组件覆盖），"
+                "并用 export_preview 目视核对。")
+        else:
             base["warning"] = (
                 "MaterialPropertyValues does not read back the color just written, although "
                 "the model renders and saves correctly (known on some bindings: the getter "
                 "returns white [1,1,1] or null). Treat get_assembly_tree rgb and "
                 "previous_colors as unreliable here; verify visually with export_preview "
-                "instead of restoring colors from previous_colors."
-            )
+                "instead of restoring colors from previous_colors.")
         return ok(**base)
     except (FileNotFoundError, ValueError) as exc:
         return error("bad_input", str(exc))

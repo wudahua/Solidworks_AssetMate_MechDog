@@ -475,6 +475,7 @@ def recolor_assembly(
     palette: Annotated[dict, Field(description="Colour palette to apply; names are matched case-insensitively.")],
     apply: Annotated[bool, Field(description="False (default) is a dry run that reports what WOULD change; True actually writes.")] = False,
     save: Annotated[bool, Field(description="Save the document after the change (default True). False leaves it in memory for inspection.")] = True,
+    scope: Annotated[str, Field(description="Where the color is written: 'component' (default, component-level override only) or 'part' (write each part document's color AND remove the component override so it actually shows on SolidWorks 2026).")] = "component",
 ) -> str:
     """Recolor a SolidWorks assembly by part type, e.g. {"Crank": [0.88,0.2,0.18]}.
 
@@ -482,11 +483,19 @@ def recolor_assembly(
     SAFE DEFAULT: apply=false is a dry run listing parts, current colors and
     matched components — with zero matches it still returns the part list so you
     can fix the keys. apply=true with zero matches returns no_match plus
-    available_parts. Changes component appearance only, not material/density.
-    Returns previous colors for undo; readback covers at most 8 part types
-    (1 instance per palette key) and flags when the getter is unreliable.
+    available_parts. Changes appearance only, not material/density.
+
+    scope='component' writes `IComponent2.MaterialPropertyValues`. On SolidWorks 2026 this
+    can be shadowed by the part's own appearance — written and read back fine, never
+    visible (report 2026-12-17). scope='part' writes the part documents and removes the
+    component override, which is what made the color show in that report.
+
+    IMPORTANT: readback_verified / property_readback_verified only mean the COM property
+    reads back what was written — NOT that the viewport shows it. `visual_verified` is
+    always null; check pixels with export_preview.
     """
-    return _json(recolor.recolor_assembly(assembly_path, palette, apply=apply, save=save))
+    return _json(recolor.recolor_assembly(assembly_path, palette, apply=apply, save=save,
+                                          scope=scope))
 
 
 @mcp.tool()
@@ -2312,13 +2321,17 @@ def export_preview(
     assembly_path: Annotated[str, Field(description="Assembly file (.SLDASM), absolute path.")],
     output_path: Annotated[str, Field(description="Where to write the result. Extension decides the format when fmt is omitted.")],
     size: Annotated[str, Field(description="Output image size in pixels, e.g. [1600, 1200].")] = "1600x1200",
-    view: Annotated[str, Field(description="Named model view to capture, e.g. '*Front'. null uses the current view.")] = "*Isometric",
+    view: Annotated[str, Field(description="Named model view to capture: '*Isometric' (default), '*Front', '*Top', '*Right', '*Left', '*Back', '*Bottom'. Localized names (e.g. '*前视') are accepted; the receipt reports view_used / view_applied.")] = "*Isometric",
     keep_bmp: Annotated[bool, Field(description="Keep the intermediate BMP next to the PNG (debugging only).")] = False,
 ) -> str:
     """Export the current view to an image, e.g. 'D:/out/assembly.bmp' or '.png'.
 
     size is 'WxH'. SolidWorks writes BMP natively; PNG requires Pillow and the
     intermediate BMP is deleted unless keep_bmp=true.
+
+    The named view is matched against the UI language (0.8.386): the receipt carries
+    view_requested / view_used / view_applied, and a view_warning when the camera could not
+    be confirmed to be on the requested view.
     """
     return _json(assembly.export_preview(
         assembly_path, output_path, size=size, view=view, keep_bmp=keep_bmp,

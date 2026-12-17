@@ -13303,7 +13303,78 @@ def assert_a_usable_sheet_is_not_the_same_as_a_complete_delivery():
     return "usable != complete: partial accepted, blockers and save failures rejected"
 
 
+def assert_named_views_are_localized_and_verified():
+    """0.8.386 (report 2026-12-17 §4) — `view` was inert on a Chinese SolidWorks.
+
+    Measured 2026-12-17 on SW 32.4 (chinese-simplified UI): `ShowNamedView2("*Front", 7)`
+    returns void, raises nothing, and `ActiveView.Orientation3` does not move — only the
+    localized name ("*前视") switches the view. Exporting "*Isometric" and "*Front" therefore
+    produced TWO IDENTICAL IMAGES. Worse, an unknown name bounces the camera to the default
+    view, so "orientation changed" alone cannot prove which view was reached; the new code
+    compares against the measured standard-view matrices.
+
+    BEHAVIOURAL: the pure mapping/verification helpers.
+    """
+    from solidworks_assetmate_mechdog.tools import assembly as _asm
+
+    assert _asm.canonical_view("*前视") == "*front"
+    assert _asm.canonical_view("*Front") == "*front"
+    assert _asm.canonical_view("*等轴测") == "*isometric"
+    assert _asm.canonical_view("*Right") == "*right"
+
+    zh = _asm.view_candidates("*Front", "chinese-simplified")
+    assert zh[0] == "*前视" and "*Front" in zh, zh
+    en = _asm.view_candidates("*Top", "english")
+    assert en == ["*Top"], en
+    # unknown language must still offer something, English first
+    assert _asm.view_candidates("*Bottom", "klingon") == ["*Bottom"]
+    assert _asm.view_candidates("", None) == []
+
+    front = _asm.EXPECTED_ORIENTATION["*front"]
+    top = _asm.EXPECTED_ORIENTATION["*top"]
+    iso = _asm.EXPECTED_ORIENTATION["*isometric"]
+    assert _asm.orientation_matches(front, "*front") is True
+    assert _asm.orientation_matches(top, "*top") is True
+    assert _asm.orientation_matches(iso, "*front") is False, (
+        "isometric must NOT pass as front — that is the fallback trap")
+    assert _asm.orientation_matches(None, "*front") is None
+    assert _asm.orientation_matches(front, "*custom") is None
+    return "localized names first; the camera is verified against measured matrices"
+
+
+def assert_recolor_says_what_it_verified():
+    """0.8.386 (report 2026-12-17 §1) — `readback_verified` never proved a visible color.
+
+    A component-level color written and read back perfectly was INVISIBLE on SW2026: the part
+    document's own appearance shadowed the component override, and only removing the override
+    (`RemoveMaterialProperty2`) let the color show. The receipt now carries
+    `readback_scope` / `visual_verified` (always null) / `property_readback_verified`, and
+    `scope="part"` performs the part-document write + override removal.
+
+    BEHAVIOURAL: scope validation runs before any COM call, so it is exercisable offline.
+    """
+    from solidworks_assetmate_mechdog.tools import recolor as _rc
+
+    bad = _rc.recolor_assembly("does_not_matter.SLDASM", {"P": [1, 0, 0]}, scope="pixels")
+    assert bad.get("ok") is False and bad.get("error") == "bad_input", bad
+    assert "scope" in str(bad.get("message")).lower()
+
+    assert _rc.READBACK_SCOPE == {"component": "component_property_only",
+                                  "part": "part_property_only"}
+    assert _rc.VALID_SCOPES == ("component", "part")
+
+    src = _read("tools/recolor.py")
+    assert '"visual_verified": None' in src, "the receipt must never claim a pixel check"
+    assert '"property_readback_verified"' in src
+    assert "RemoveMaterialProperty2" in src, "scope=part no longer removes the override"
+    assert "GetMaterialVisualProperties" in src and "SetMaterialVisualProperties" in src
+    assert "不证明视口" in src, "the property-readback warning is gone"
+    return "component readback is labelled as property-only; scope=part removes the override"
+
+
 BEHAVIOURAL_REGRESSIONS = [
+    ("0.8.386 named views are localized and verified", assert_named_views_are_localized_and_verified),
+    ("0.8.386 recolor says what it verified", assert_recolor_says_what_it_verified),
     ("0.8.385 usable sheet is not a complete delivery", assert_a_usable_sheet_is_not_the_same_as_a_complete_delivery),
     ("0.8.384 static checks catch their counterexample", assert_static_checks_catch_their_own_counterexamples),
     ("0.8.384 hole callouts are not a failed step", assert_hole_callouts_are_not_a_failed_step),

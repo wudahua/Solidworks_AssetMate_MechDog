@@ -7969,3 +7969,45 @@ default:      ok, edges 28, hatch 2
 `produce_drawing` 对「装饰螺纹线无规格」判 **blocker** 是对的（GB 要求写 M10×1 之类），
 但工具**自己无法补齐**，调用方也没有「已知并接受」的通道。要不要加
 `acknowledge=[...]`（放行已知 blocker 并在回执里记账）是个产品决定，本轮没动。
+
+---
+
+## 2026-12-17（v0.8.386）反馈：`view` 参数在中文 SolidWorks 上是死的；`readback_verified` 不证明看得见
+
+### 1. `export_preview(view=...)` 在中文 UI 下完全不生效（本机复现）
+
+`ShowNamedView2("*Front", 7)` 返回 nowhere、不抛异常、`ActiveView.Orientation3` **不动**——
+中文 SolidWorks 只认本地化名字：
+
+| 名字 | 结果 |
+|---|---|
+| `*Isometric` / `*Front` / `*Top` | 无效（或被弹回默认视图） |
+| `*等轴测` / `*前视` / `*上视` / `*右视` | 生效 |
+
+修法：按 `GetCurrentLanguage` 查本地化表（en / zh-cn / zh-tw）→ 失败再退回英文；
+**用 `Orientation3` 的 9 个数对照实测标准视向矩阵**确认到达了目标视图
+（只判「变了」不够：未知名字会把镜头弹回等轴测，那也是「变了」）。
+回执新增 `view_requested` / `view_used` / `view_applied` / `view_warning`。
+
+实测（同一装配体，480×360）：`*等轴测` / `*前视` / `*上视` / `*右视` 四张图哈希全不同。
+
+### 2. `readback_verified` 只证明属性，不证明视口
+
+SolidWorks 2026 实测（反馈）：组件级 `MaterialPropertyValues` 写入并读回成功，视口不显示——
+零件级/显示状态外观压过了组件覆盖；必须 `RemoveMaterialProperty2` 后才能看见。
+
+| 回执字段 | 含义 |
+|---|---|
+| `readback_verified` | 旧名，保留兼容 |
+| `property_readback_verified` | 同上，意思明确 |
+| `readback_scope` | `component_property_only` / `part_property_only` |
+| `visual_verified` | **恒为 null**（从未采样像素） |
+
+### 3. 新增 `scope="part"`
+
+写零件文档的 `MaterialPropertyValues`（并尝试 `SetMaterialVisualProperties` 的
+AdvancedGraphics/ApplyAppearance/ApplyColorToPart/BlendColor，缺接口就跳过），
+再对每个已匹配组件调 `RemoveMaterialProperty2(1, "")` 去掉组件级覆盖——
+正是反馈里让颜色显示出来的那套组合。`save=True` 会写零件文件；回执带 `previous_part_colors` 可撤销。
+
+实测本机：2 个零件上色、3 个组件覆盖被移除、零件读回匹配、`visual_verified: None`。

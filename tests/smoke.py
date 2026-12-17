@@ -405,8 +405,16 @@ def main():
 
     r.check("get_mass_properties", _mass)
 
+    def _asm_part_names():
+        """Part names for the recolor cases, independent of whether `_tree` ran."""
+        if not tree.get("parts"):
+            own = assembly.assembly_tree(asm_copy) or {}
+            tree["parts"] = sorted({n["part"] for n in (own.get("tree") or [])
+                                    if n.get("part")})
+        return tree["parts"]
+
     def _recolor_dry():
-        parts = tree["parts"][:2]
+        parts = _asm_part_names()[:2]
         palette = {parts[0]: [0.15, 0.35, 0.8]}
         payload = require(recolor.recolor_assembly(asm_copy, palette, apply=False))
         assert payload.get("dry_run") is True
@@ -426,7 +434,7 @@ def main():
     r.check("zero-match guard", _recolor_no_match)
 
     def _apply_no_save():
-        parts = tree["parts"][:2]
+        parts = _asm_part_names()[:2]
         palette = {parts[0]: [0.2, 0.4, 0.9], parts[1]: [0.9, 0.6, 0.1]}
         payload = require(recolor.recolor_assembly(asm_copy, palette, apply=True, save=False))
         assert payload["painted_components"] >= 1
@@ -434,6 +442,59 @@ def main():
         return "%d painted (not saved), readback verified" % payload["painted_components"]
 
     r.check("recolor_assembly apply (in memory)", _apply_no_save)
+
+    def _recolor_scope_part():
+        """0.8.386 (report 2026-12-17 §2/§3): component override shadowed by part appearance.
+
+        `scope="part"` writes the part documents and removes the component override — the
+        exact sequence that made the colour show in that report. save=False: the parts are
+        shared with the fixture, so colours are restored afterwards.
+        """
+        # self-sufficient: `--only` runs this case alone, so `tree` would still be empty
+        own = assembly.assembly_tree(asm_copy) or {}
+        parts = sorted({n["part"] for n in (own.get("tree") or []) if n.get("part")})[:2]
+        if len(parts) < 2:
+            raise FixtureMissing("an assembly with at least two part types")
+        palette = {parts[0]: [0.9, 0.1, 0.5], parts[1]: [0.1, 0.6, 0.9]}
+        payload = require(recolor.recolor_assembly(asm_copy, palette, apply=True,
+                                                  save=False, scope="part"))
+        assert payload.get("scope") == "part", payload.get("scope")
+        assert payload.get("painted_part_count", 0) >= 1, payload.get("parts_not_loaded")
+        assert payload.get("overrides_removed", 0) == payload.get("painted_components"), payload
+        assert payload.get("readback_scope") == "part_property_only", payload.get("readback_scope")
+        assert payload.get("visual_verified") is None, "a pixel check was claimed"
+        assert payload.get("readback_verified") is True, (payload.get("readback_sample") or [])[:2]
+        # restore the parts' previous colours so later cases see the original appearance
+        for part, rgb in (payload.get("previous_part_colors") or {}).items():
+            if rgb:
+                recolor.recolor_assembly(asm_copy, {part: rgb[:3]}, apply=True, save=False,
+                                         scope="part")
+        return "%d parts / %d overrides removed, property readback only" % (
+            payload.get("painted_part_count"), payload.get("overrides_removed"))
+
+    r.check("recolor scope=part removes the component override", _recolor_scope_part)
+
+    def _preview_switches_view():
+        """0.8.386 (report 2026-12-17 §4): *Isometric and *Front produced the SAME image.
+
+        On a Chinese UI the English view names are ignored by ShowNamedView2. The tool now
+        maps to the UI language and verifies the camera via Orientation3; this asserts two
+        different views really produce two different images.
+        """
+        import hashlib
+        images = {}
+        for tag, view in (("front", "*Front"), ("right", "*Right")):
+            out = os.path.join(workdir, "smoke_view_%s.bmp" % tag)
+            payload = require(assembly.export_preview(asm_copy, out, size="480x360",
+                                                      view=view, keep_bmp=True))
+            assert payload.get("view_applied") in ("changed", "already"), (
+                "view %r did not apply: %r" % (view, payload.get("view_warning")))
+            images[tag] = hashlib.sha256(open(out, "rb").read()).hexdigest()
+        assert images["front"] != images["right"], (
+            "front and right views produced the same image — the view parameter is inert")
+        return "front/right previews differ, view_applied verified"
+
+    r.check("export_preview honours the named view", _preview_switches_view)
 
     def _bodies():
         payload = require(bodies.list_bodies(part_copy))
